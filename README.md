@@ -83,6 +83,24 @@ vim .env
 docker-compose up -d
 ```
 
+### 日志分库（LOG_SQL_DSN）自动兼容
+
+部分 NewAPI fork 支持 `LOG_SQL_DSN`，把 `logs` 表整张分离到**独立日志数据库**（MySQL、PostgreSQL 或 ClickHouse）。这种部署下主库的 `logs` 表会被冻结、不再更新——本工具若只连主库，则**仪表盘流量分析、使用日志、模型监控、风控 / IP 分析全部显示为 0**（其余如用户、令牌、兑换码数据正常）。
+
+**无需任何额外操作**：上面的一键脚本 / `deploy.sh` 会自动检测 NewAPI 是否启用了 `LOG_SQL_DSN`，若启用则自动解析、做容器名 / 网络改写、写入工具 `.env` 并把工具容器接入日志库网络。NewAPI 未启用时则跳过（日志查询回落主库，行为不变）。
+
+```bash
+# 一键脚本已涵盖日志库；重新运行即可让已部署实例补上日志库连接
+bash <(curl -sSL https://raw.githubusercontent.com/james-6-23/new_api_tools/main/install.sh)
+```
+
+> 单独修复 / 不想整体重部署时，也可只跑日志库脚本：
+> ```bash
+> bash <(curl -sSL https://raw.githubusercontent.com/james-6-23/new_api_tools/main/setup-log-db.sh)         # 检测并配置
+> bash <(curl -sSL https://raw.githubusercontent.com/james-6-23/new_api_tools/main/setup-log-db.sh) --print # 仅预览，不改动
+> ```
+> 即使日志库一时连不上，后端也只会**降级为读主库**（日志暂时为空），不会崩溃。
+
 ## 配置说明
 
 推荐优先使用 `SQL_DSN` 配置完整数据库连接串；设置了 `SQL_DSN` 后，分离式 `DB_*` 配置会作为兼容兜底。
@@ -96,6 +114,7 @@ docker-compose up -d
 | `JWT_SECRET` | JWT 签名密钥 | 部署脚本自动生成 |
 | `JWT_EXPIRE_HOURS` | JWT 过期时间（小时） | `24` |
 | `SQL_DSN` | 推荐的完整数据库连接串 | `host=... port=5432 user=...` |
+| `LOG_SQL_DSN` | 日志专用库连接串（支持 MySQL、PostgreSQL 和 ClickHouse；留空则日志查询回落主库）。建议用 `setup-log-db.sh` 自动生成 | `clickhouse://user:pass@host:9000/logs` / 可选 |
 | `DB_ENGINE` | 兼容旧版分离配置的数据库类型 | `postgres` / `mysql` |
 | `DB_DNS` | 数据库主机或容器服务名 | `postgres` |
 | `DB_PORT` | 数据库端口 | `5432` / `3306` |
@@ -109,6 +128,8 @@ docker-compose up -d
 | `REDIS_PASSWORD` | 内置 Redis 密码 | 留空或自定义 |
 | `TIMEZONE` | 服务时区 | `Asia/Shanghai` |
 | `LOG_LEVEL` | 日志级别 | `info` |
+| `DOWNLOAD_GEOIP` | 部署脚本是否下载 GeoIP（IP 定位用，约 70MB；可选，默认交互询问且默认跳过） | `0` 跳过 / `1` 下载 |
+| `SKIP_GEOIP_DOWNLOAD` | 设为 `1` 时强制跳过 GeoIP 下载 | 可选 |
 
 ## 联合违规广播接入
 
@@ -177,4 +198,4 @@ MIT License
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=james-6-23/new_api_tools&type=Date)](https://star-history.com/#james-6-23/new_api_tools&Date)
+[![Star History Chart](https://star-history.dera.page/svg?repos=james-6-23/new_api_tools&type=Date)](https://star-history.dera.page/#james-6-23/new_api_tools&Date)

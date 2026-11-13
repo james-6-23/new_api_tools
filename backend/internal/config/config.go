@@ -18,6 +18,7 @@ type DatabaseEngine string
 const (
 	MySQL      DatabaseEngine = "mysql"
 	PostgreSQL DatabaseEngine = "postgresql"
+	ClickHouse DatabaseEngine = "clickhouse"
 )
 
 // Config holds all application configuration
@@ -32,6 +33,13 @@ type Config struct {
 	DatabaseEngine DatabaseEngine `json:"database_engine"`
 	DBMaxOpenConns int            `json:"db_max_open_conns"`
 	DBMaxIdleConns int            `json:"db_max_idle_conns"`
+
+	// Log database (optional). NewAPI 的 fork 可通过 LOG_SQL_DSN 把 logs 表
+	// 分离到独立数据库；本工具需读取该库才能看到实时日志/流量。
+	// 为空时日志库 == 主库（行为与上游一致，完全向后兼容）。
+	// 支持 MySQL/PostgreSQL/ClickHouse。
+	LogSQLDSN         string         `json:"log_sql_dsn"`
+	LogDatabaseEngine DatabaseEngine `json:"log_database_engine"`
 
 	// Redis
 	RedisConnString string `json:"redis_conn_string"`
@@ -74,6 +82,9 @@ func Load() *Config {
 		DBMaxOpenConns: getEnvInt("DB_MAX_OPEN_CONNS", 50),
 		DBMaxIdleConns: getEnvInt("DB_MAX_IDLE_CONNS", 15),
 
+		// Log database (optional, see field doc). Empty → falls back to main DB.
+		LogSQLDSN: getEnvStr("LOG_SQL_DSN", ""),
+
 		// Redis
 		RedisConnString: getEnvStr("REDIS_CONN_STRING", ""),
 
@@ -109,8 +120,16 @@ func Load() *Config {
 		cfg.RedisConnString = buildRedisConnString()
 	}
 
-	// Auto-detect database engine from DSN
+	// Auto-detect the main database engine. NewAPI stores operational data in
+	// MySQL/PostgreSQL; ClickHouse is supported only for the separate log DB.
 	cfg.DatabaseEngine = detectEngine(cfg.SQLDSN)
+
+	// Log database engine: detect from LOG_SQL_DSN if set, else mirror main DB.
+	if cfg.LogSQLDSN != "" {
+		cfg.LogDatabaseEngine = detectLogEngine(cfg.LogSQLDSN)
+	} else {
+		cfg.LogDatabaseEngine = cfg.DatabaseEngine
+	}
 
 	// Generate random JWT secret if not explicitly configured
 	if cfg.JWTSecretKey == "" {
@@ -215,6 +234,14 @@ func detectEngine(dsn string) DatabaseEngine {
 	return MySQL
 }
 
+// detectLogEngine extends main database detection with ClickHouse log stores.
+func detectLogEngine(dsn string) DatabaseEngine {
+	if strings.HasPrefix(strings.ToLower(dsn), "clickhouse://") {
+		return ClickHouse
+	}
+	return detectEngine(dsn)
+}
+
 // DSN returns a driver-compatible DSN string
 func (c *Config) DSN() string {
 	dsn := c.SQLDSN
@@ -232,6 +259,37 @@ func (c *Config) DriverName() string {
 	switch c.DatabaseEngine {
 	case PostgreSQL:
 		return "pgx"
+	default:
+		return "mysql"
+	}
+}
+
+// HasSeparateLogDB reports whether a dedicated log database is configured
+// (LOG_SQL_DSN set and different from the main DSN).
+func (c *Config) HasSeparateLogDB() bool {
+	return c.LogSQLDSN != "" && c.LogSQLDSN != c.SQLDSN
+}
+
+// LogDSN returns a driver-compatible DSN for the log database.
+// Falls back to the main DSN when LOG_SQL_DSN is not configured.
+func (c *Config) LogDSN() string {
+	dsn := c.LogSQLDSN
+	if dsn == "" {
+		return c.DSN()
+	}
+	if strings.HasPrefix(dsn, "mysql://") {
+		dsn = strings.TrimPrefix(dsn, "mysql://")
+	}
+	return dsn
+}
+
+// LogDriverName returns the database driver name for the log database.
+func (c *Config) LogDriverName() string {
+	switch c.LogDatabaseEngine {
+	case PostgreSQL:
+		return "pgx"
+	case ClickHouse:
+		return "clickhouse"
 	default:
 		return "mysql"
 	}

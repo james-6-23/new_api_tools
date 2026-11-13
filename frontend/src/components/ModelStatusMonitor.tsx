@@ -549,7 +549,7 @@ export function ModelStatusMonitor({ isEmbed = false }: ModelStatusMonitorProps)
       })
       const data = await response.json()
       if (data.success) {
-        if (data.data.length > 0) {
+        if (Array.isArray(data.data) && data.data.length > 0) {
           setSelectedModels(data.data)
           localStorage.setItem(SELECTED_MODELS_KEY, JSON.stringify(data.data))
         }
@@ -629,27 +629,38 @@ export function ModelStatusMonitor({ isEmbed = false }: ModelStatusMonitorProps)
       const data = await response.json()
       if (data.success) {
         // data.data is now an array of { model_name, request_count_24h }
-        setAvailableModels(data.data)
+        // 后端无数据时可能返回 null（Go nil 切片 → JSON null），统一兜底成数组，避免渲染崩溃
+        const models: ModelWithStats[] = Array.isArray(data.data) ? data.data : []
+        setAvailableModels(models)
         // Load config from backend
         const savedModels = await loadConfigFromBackend()
         // Auto-select models with requests in last 24h if none selected
-        if (savedModels.length === 0 && data.data.length > 0) {
+        if (savedModels.length === 0 && models.length > 0) {
           // Filter models that have requests in the last 24 hours
-          const activeModels = data.data
+          const activeModels = models
             .filter((m: ModelWithStats) => m.request_count_24h > 0)
             .map((m: ModelWithStats) => m.model_name)
           // If no active models, fall back to first 5
           const defaultModels = activeModels.length > 0
             ? activeModels
-            : data.data.slice(0, 5).map((m: ModelWithStats) => m.model_name)
+            : models.slice(0, 5).map((m: ModelWithStats) => m.model_name)
           setSelectedModels(defaultModels)
           saveSelectedModelsToBackend(defaultModels)
+        }
+        // 库里一个模型都没有时不会触发任何状态请求，必须在这里收掉加载态，
+        // 否则骨架屏会永远显示（fetchModelStatuses 的空分支只在有模型时清 initialLoading）
+        if (models.length === 0) {
+          setLoading(false)
+          setInitialLoading(false)
         }
       }
       // 同时加载令牌分组
       fetchTokenGroups()
     } catch (error) {
       console.error('Failed to fetch available models:', error)
+      // 模型列表拉取失败同样要收掉加载态，避免骨架屏卡死
+      setLoading(false)
+      setInitialLoading(false)
     }
   }, [apiUrl, getApiPrefix, getAuthHeaders, loadConfigFromBackend, saveSelectedModelsToBackend, fetchTokenGroups])
 
@@ -692,7 +703,7 @@ export function ModelStatusMonitor({ isEmbed = false }: ModelStatusMonitorProps)
       })
       const data = await response.json()
       if (data.success) {
-        setModelStatuses(data.data)
+        setModelStatuses(data.data ?? [])
         setInitialLoading(false)
       }
     } catch (error) {
@@ -1647,7 +1658,9 @@ export function ModelStatusMonitor({ isEmbed = false }: ModelStatusMonitorProps)
       ) : (
         <Card>
           <CardContent className="py-12 text-center text-muted-foreground">
-            {selectedModels.length === 0 ? (
+            {availableModels.length === 0 ? (
+              <p>暂无可用模型：NewAPI 还没有模型调用记录，产生调用日志后这里会自动出现</p>
+            ) : selectedModels.length === 0 ? (
               <p>请选择要监控的模型</p>
             ) : (
               <p>暂无模型状态数据</p>
