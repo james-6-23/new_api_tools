@@ -31,7 +31,9 @@ type TopUpRecord struct {
 	Status            string   `json:"status" db:"status"`
 	StatusBucket      string   `json:"status_bucket" db:"status_bucket"`
 	CompletionSeconds int64    `json:"completion_seconds" db:"completion_seconds"`
-	AnomalyReasons    []string `json:"anomaly_reasons,omitempty"`
+	AnomalyReasons    []string `json:"anomaly_reasons,omitempty" db:"-"`
+	// CreditedUSD 按支付渠道归一后的实际入账 USD 额度（Creem 的 amount 是 raw quota，需换算）
+	CreditedUSD float64 `json:"credited_usd" db:"-"`
 }
 
 // TopUpStatistics holds aggregate top-up statistics
@@ -54,6 +56,10 @@ type TopUpStatistics struct {
 	UnknownCount  int64   `json:"unknown_count"`
 	UnknownAmount int64   `json:"unknown_amount"`
 	UnknownMoney  float64 `json:"unknown_money"`
+	// SuccessCreditedUSD 成功订单按渠道归一后的实际入账 USD 合计
+	SuccessCreditedUSD float64 `json:"success_credited_usd"`
+	// AvgCompletionSecs 成功订单平均到账耗时（秒）
+	AvgCompletionSecs float64 `json:"avg_completion_secs"`
 }
 
 // ListTopUpParams holds list query parameters
@@ -138,6 +144,7 @@ func enrichTopUpRecord(rec *TopUpRecord, now int64, pendingHours int) {
 		rec.CompletionSeconds = topUpCompletionSeconds(rec.CreateTime, rec.CompleteTime)
 	}
 	rec.AnomalyReasons = topUpAnomalyReasons(*rec, now, pendingHours)
+	rec.CreditedUSD = topUpCreditedUSD(rec.PaymentProvider, rec.PaymentMethod, rec.Amount, rec.Money)
 }
 
 func topUpAnomalyReasons(rec TopUpRecord, now int64, pendingHours int) []string {
@@ -273,21 +280,21 @@ func buildTopUpWhere(params ListTopUpParams) (string, []interface{}, int) {
 		argIdx++
 	}
 
-	if params.StartDate != "" {
-		ts, err := util.ParseDateToTimestampPublic(params.StartDate, false)
-		if err == nil {
-			where = append(where, fmt.Sprintf("t.create_time >= %s", db.Placeholder(argIdx)))
-			args = append(args, ts)
-			argIdx++
-		}
-	}
-
-	if params.EndDate != "" {
-		ts, err := util.ParseDateToTimestampPublic(params.EndDate, true)
-		if err == nil {
-			where = append(where, fmt.Sprintf("t.create_time <= %s", db.Placeholder(argIdx)))
-			args = append(args, ts)
-			argIdx++
+	if params.StartDate != "" || params.EndDate != "" {
+		startTs, endTs, err := util.ParseDateRange(params.StartDate, params.EndDate)
+		if err != nil {
+			where = append(where, "1=0")
+		} else {
+			if startTs != nil {
+				where = append(where, fmt.Sprintf("t.create_time >= %s", db.Placeholder(argIdx)))
+				args = append(args, *startTs)
+				argIdx++
+			}
+			if endTs != nil {
+				where = append(where, fmt.Sprintf("t.create_time <= %s", db.Placeholder(argIdx)))
+				args = append(args, *endTs)
+				argIdx++
+			}
 		}
 	}
 
@@ -300,6 +307,9 @@ func buildTopUpWhere(params ListTopUpParams) (string, []interface{}, int) {
 
 // ListTopUpRecords lists top-up records with pagination and filtering
 func ListTopUpRecords(params ListTopUpParams) (*PaginatedTopUps, error) {
+	if _, _, err := util.ParseDateRange(params.StartDate, params.EndDate); err != nil {
+		return nil, err
+	}
 	if params.Page < 1 {
 		params.Page = 1
 	}
@@ -362,6 +372,9 @@ func ListTopUpRecords(params ListTopUpParams) (*PaginatedTopUps, error) {
 // CountTopUps returns the total number of top-ups matching the filter.
 // Used by ExportTopUpsToCSV to enforce the export size cap before streaming.
 func CountTopUps(params ListTopUpParams) (int64, error) {
+	if _, _, err := util.ParseDateRange(params.StartDate, params.EndDate); err != nil {
+		return 0, err
+	}
 	db := database.Get()
 	whereSQL, args, _ := buildTopUpWhere(params)
 	countSQL := fmt.Sprintf("SELECT COUNT(*) FROM top_ups t LEFT JOIN users u ON t.user_id = u.id WHERE %s", whereSQL)
@@ -390,6 +403,9 @@ var TopUpExportLimit int64 = 100000
 // 当 params.UserID 已指定时，走「单用户额度入账」导出：在线充值 + 兑换码明细，
 // CSV 标注类型/是否计入实付，并在末尾附剔除兑换码后的统计摘要。
 func ExportTopUpsToCSV(ctx context.Context, w io.Writer, params ListTopUpParams) error {
+	if _, _, err := util.ParseDateRange(params.StartDate, params.EndDate); err != nil {
+		return err
+	}
 	if params.UserID != nil && *params.UserID > 0 {
 		return exportUserIncomeCSV(ctx, w, params)
 	}
@@ -485,88 +501,76 @@ func ExportTopUpsToCSV(ctx context.Context, w io.Writer, params ListTopUpParams)
 	return rows.Err()
 }
 
-// GetTopUpStatistics returns aggregate top-up statistics
+// GetTopUpStatistics returns aggregate top-up statistics for a date range.
 func GetTopUpStatistics(startDate, endDate string) (*TopUpStatistics, error) {
+	return GetTopUpStatisticsFiltered(ListTopUpParams{StartDate: startDate, EndDate: endDate})
+}
+
+// GetTopUpStatisticsFiltered 与订单列表共享同一套筛选条件（用户 / 渠道 / 方式 / 交易号 / 日期），
+// 让顶部状态卡片随筛选联动。Status 会被忽略——卡片本身就是按状态拆分的。
+func GetTopUpStatisticsFiltered(params ListTopUpParams) (*TopUpStatistics, error) {
+	if _, _, err := util.ParseDateRange(params.StartDate, params.EndDate); err != nil {
+		return nil, err
+	}
+	params.Status = ""
+
 	db := database.Get()
+	whereSQL, args, _ := buildTopUpWhere(params)
 
-	where := []string{}
-	args := []interface{}{}
-	argIdx := 1
-
-	if startDate != "" {
-		ts, err := util.ParseDateToTimestampPublic(startDate, false)
-		if err == nil {
-			where = append(where, fmt.Sprintf("create_time >= %s", db.Placeholder(argIdx)))
-			args = append(args, ts)
-			argIdx++
-		}
-	}
-	if endDate != "" {
-		ts, err := util.ParseDateToTimestampPublic(endDate, true)
-		if err == nil {
-			where = append(where, fmt.Sprintf("create_time <= %s", db.Placeholder(argIdx)))
-			args = append(args, ts)
-			argIdx++
-		}
-	}
-	if cond, wlArgs, next := PanelWhitelistNotInSQL("user_id", argIdx); cond != "" {
-		where = append(where, strings.TrimPrefix(strings.TrimSpace(cond), "AND "))
-		args = append(args, wlArgs...)
-		argIdx = next
-	}
-
-	whereSQL := "1=1"
-	if len(where) > 0 {
-		whereSQL = strings.Join(where, " AND ")
-	}
-
-	bucketSQL := topUpStatusBucketSQL("status")
+	bucketSQL := topUpStatusBucketSQL("t.status")
 	sql := fmt.Sprintf(`SELECT
 		COUNT(*) as total_count,
-		COALESCE(SUM(amount), 0) as total_amount,
-		COALESCE(SUM(money), 0) as total_money,
+		COALESCE(SUM(t.amount), 0) as total_amount,
+		COALESCE(SUM(t.money), 0) as total_money,
 		COALESCE(SUM(CASE WHEN (%s) = 'success' THEN 1 ELSE 0 END), 0) as success_count,
-		COALESCE(SUM(CASE WHEN (%s) = 'success' THEN amount ELSE 0 END), 0) as success_amount,
-		COALESCE(SUM(CASE WHEN (%s) = 'success' THEN money ELSE 0 END), 0) as success_money,
+		COALESCE(SUM(CASE WHEN (%s) = 'success' THEN t.amount ELSE 0 END), 0) as success_amount,
+		COALESCE(SUM(CASE WHEN (%s) = 'success' THEN t.money ELSE 0 END), 0) as success_money,
 		COALESCE(SUM(CASE WHEN (%s) = 'pending' THEN 1 ELSE 0 END), 0) as pending_count,
-		COALESCE(SUM(CASE WHEN (%s) = 'pending' THEN amount ELSE 0 END), 0) as pending_amount,
-		COALESCE(SUM(CASE WHEN (%s) = 'pending' THEN money ELSE 0 END), 0) as pending_money,
+		COALESCE(SUM(CASE WHEN (%s) = 'pending' THEN t.amount ELSE 0 END), 0) as pending_amount,
+		COALESCE(SUM(CASE WHEN (%s) = 'pending' THEN t.money ELSE 0 END), 0) as pending_money,
 		COALESCE(SUM(CASE WHEN (%s) = 'failed' THEN 1 ELSE 0 END), 0) as failed_count,
-		COALESCE(SUM(CASE WHEN (%s) = 'failed' THEN amount ELSE 0 END), 0) as failed_amount,
-		COALESCE(SUM(CASE WHEN (%s) = 'failed' THEN money ELSE 0 END), 0) as failed_money,
+		COALESCE(SUM(CASE WHEN (%s) = 'failed' THEN t.amount ELSE 0 END), 0) as failed_amount,
+		COALESCE(SUM(CASE WHEN (%s) = 'failed' THEN t.money ELSE 0 END), 0) as failed_money,
 		COALESCE(SUM(CASE WHEN (%s) = 'expired' THEN 1 ELSE 0 END), 0) as expired_count,
-		COALESCE(SUM(CASE WHEN (%s) = 'expired' THEN amount ELSE 0 END), 0) as expired_amount,
-		COALESCE(SUM(CASE WHEN (%s) = 'expired' THEN money ELSE 0 END), 0) as expired_money,
+		COALESCE(SUM(CASE WHEN (%s) = 'expired' THEN t.amount ELSE 0 END), 0) as expired_amount,
+		COALESCE(SUM(CASE WHEN (%s) = 'expired' THEN t.money ELSE 0 END), 0) as expired_money,
 		COALESCE(SUM(CASE WHEN (%s) = 'unknown' THEN 1 ELSE 0 END), 0) as unknown_count,
-		COALESCE(SUM(CASE WHEN (%s) = 'unknown' THEN amount ELSE 0 END), 0) as unknown_amount,
-		COALESCE(SUM(CASE WHEN (%s) = 'unknown' THEN money ELSE 0 END), 0) as unknown_money
-		FROM top_ups WHERE %s`,
+		COALESCE(SUM(CASE WHEN (%s) = 'unknown' THEN t.amount ELSE 0 END), 0) as unknown_amount,
+		COALESCE(SUM(CASE WHEN (%s) = 'unknown' THEN t.money ELSE 0 END), 0) as unknown_money,
+		COALESCE(SUM(CASE WHEN (%s) = 'success' THEN %s ELSE 0 END), 0) as success_credited_usd,
+		COALESCE(SUM(CASE WHEN (%s) = 'success' AND t.create_time > 0 AND t.complete_time >= t.create_time THEN t.complete_time - t.create_time ELSE 0 END), 0) as success_duration_sum,
+		COALESCE(SUM(CASE WHEN (%s) = 'success' AND t.create_time > 0 AND t.complete_time >= t.create_time THEN 1 ELSE 0 END), 0) as success_duration_count
+		FROM top_ups t LEFT JOIN users u ON t.user_id = u.id WHERE %s`,
 		bucketSQL, bucketSQL, bucketSQL,
 		bucketSQL, bucketSQL, bucketSQL,
 		bucketSQL, bucketSQL, bucketSQL,
 		bucketSQL, bucketSQL, bucketSQL,
 		bucketSQL, bucketSQL, bucketSQL,
+		bucketSQL, topUpCreditedUSDSQL("t"), bucketSQL, bucketSQL,
 		whereSQL)
 
 	type rawStats struct {
-		TotalCount    int64   `db:"total_count"`
-		TotalAmount   int64   `db:"total_amount"`
-		TotalMoney    float64 `db:"total_money"`
-		SuccessCount  int64   `db:"success_count"`
-		SuccessAmount int64   `db:"success_amount"`
-		SuccessMoney  float64 `db:"success_money"`
-		PendingCount  int64   `db:"pending_count"`
-		PendingAmount int64   `db:"pending_amount"`
-		PendingMoney  float64 `db:"pending_money"`
-		FailedCount   int64   `db:"failed_count"`
-		FailedAmount  int64   `db:"failed_amount"`
-		FailedMoney   float64 `db:"failed_money"`
-		ExpiredCount  int64   `db:"expired_count"`
-		ExpiredAmount int64   `db:"expired_amount"`
-		ExpiredMoney  float64 `db:"expired_money"`
-		UnknownCount  int64   `db:"unknown_count"`
-		UnknownAmount int64   `db:"unknown_amount"`
-		UnknownMoney  float64 `db:"unknown_money"`
+		TotalCount           int64   `db:"total_count"`
+		TotalAmount          int64   `db:"total_amount"`
+		TotalMoney           float64 `db:"total_money"`
+		SuccessCount         int64   `db:"success_count"`
+		SuccessAmount        int64   `db:"success_amount"`
+		SuccessMoney         float64 `db:"success_money"`
+		PendingCount         int64   `db:"pending_count"`
+		PendingAmount        int64   `db:"pending_amount"`
+		PendingMoney         float64 `db:"pending_money"`
+		FailedCount          int64   `db:"failed_count"`
+		FailedAmount         int64   `db:"failed_amount"`
+		FailedMoney          float64 `db:"failed_money"`
+		ExpiredCount         int64   `db:"expired_count"`
+		ExpiredAmount        int64   `db:"expired_amount"`
+		ExpiredMoney         float64 `db:"expired_money"`
+		UnknownCount         int64   `db:"unknown_count"`
+		UnknownAmount        int64   `db:"unknown_amount"`
+		UnknownMoney         float64 `db:"unknown_money"`
+		SuccessCreditedUSD   float64 `db:"success_credited_usd"`
+		SuccessDurationSum   float64 `db:"success_duration_sum"`
+		SuccessDurationCount int64   `db:"success_duration_count"`
 	}
 
 	var raw rawStats
@@ -574,25 +578,32 @@ func GetTopUpStatistics(startDate, endDate string) (*TopUpStatistics, error) {
 		return nil, fmt.Errorf("statistics query failed: %w", err)
 	}
 
+	avgSecs := float64(0)
+	if raw.SuccessDurationCount > 0 {
+		avgSecs = round2(raw.SuccessDurationSum / float64(raw.SuccessDurationCount))
+	}
+
 	return &TopUpStatistics{
-		TotalCount:    raw.TotalCount,
-		TotalAmount:   raw.TotalAmount,
-		TotalMoney:    raw.TotalMoney,
-		SuccessCount:  raw.SuccessCount,
-		SuccessAmount: raw.SuccessAmount,
-		SuccessMoney:  raw.SuccessMoney,
-		PendingCount:  raw.PendingCount,
-		PendingAmount: raw.PendingAmount,
-		PendingMoney:  raw.PendingMoney,
-		FailedCount:   raw.FailedCount,
-		FailedAmount:  raw.FailedAmount,
-		FailedMoney:   raw.FailedMoney,
-		ExpiredCount:  raw.ExpiredCount,
-		ExpiredAmount: raw.ExpiredAmount,
-		ExpiredMoney:  raw.ExpiredMoney,
-		UnknownCount:  raw.UnknownCount,
-		UnknownAmount: raw.UnknownAmount,
-		UnknownMoney:  raw.UnknownMoney,
+		SuccessCreditedUSD: round2(raw.SuccessCreditedUSD),
+		AvgCompletionSecs:  avgSecs,
+		TotalCount:         raw.TotalCount,
+		TotalAmount:        raw.TotalAmount,
+		TotalMoney:         raw.TotalMoney,
+		SuccessCount:       raw.SuccessCount,
+		SuccessAmount:      raw.SuccessAmount,
+		SuccessMoney:       raw.SuccessMoney,
+		PendingCount:       raw.PendingCount,
+		PendingAmount:      raw.PendingAmount,
+		PendingMoney:       raw.PendingMoney,
+		FailedCount:        raw.FailedCount,
+		FailedAmount:       raw.FailedAmount,
+		FailedMoney:        raw.FailedMoney,
+		ExpiredCount:       raw.ExpiredCount,
+		ExpiredAmount:      raw.ExpiredAmount,
+		ExpiredMoney:       raw.ExpiredMoney,
+		UnknownCount:       raw.UnknownCount,
+		UnknownAmount:      raw.UnknownAmount,
+		UnknownMoney:       raw.UnknownMoney,
 	}, nil
 }
 

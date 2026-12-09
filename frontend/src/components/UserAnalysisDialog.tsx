@@ -3,7 +3,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { useToast } from './Toast'
 import {
     Eye, Loader2, AlertTriangle, ShieldCheck, ShieldBan, ShieldX,
-    Activity, Globe, Clock, ExternalLink, RadioTower,
+    Activity, Globe, Clock, ExternalLink,
 } from 'lucide-react'
 import { Card, CardContent } from './ui/card'
 import { Button } from './ui/button'
@@ -13,6 +13,9 @@ import { Select } from './ui/select'
 import {
     Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter,
 } from './ui/dialog'
+import {
+    Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle,
+} from './ui/sheet'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table'
 import { cn, isCloudflareIp } from '../lib/utils'
 
@@ -97,7 +100,27 @@ export interface UserAnalysis {
         id: number; created_at: number; type: number; model_name: string
         quota: number; prompt_tokens: number; completion_tokens: number
         use_time: number; ip: string; channel_name: string; token_name: string
+        upstream_request_id?: string
     }>
+    user_sessions?: {
+        supported: boolean
+        active_count: number
+        unique_ips: number
+        items: Array<{
+            sid_short: string
+            status: string
+            login_method: string
+            ip: string
+            geo_label?: string
+            user_agent?: string
+            device_summary: string
+            created_at: number
+            last_active_at: number
+            expires_at: number
+            revoked_at?: number
+            revoked_reason?: string
+        }>
+    } | null
 }
 
 // ── 常量 ──────────────────────────────────────────────
@@ -140,24 +163,6 @@ export const UNBAN_REASONS = [
     { value: '风险已排除', label: '风险已排除' },
     { value: '账号核实完成', label: '账号核实完成' },
     { value: '临时解封观察', label: '临时解封观察' },
-]
-
-export const REPORT_REASONS = [
-    { value: '', label: '请选择通报原因' },
-    { value: '多 IP 访问异常', label: '多 IP 访问异常' },
-    { value: 'IP 快速切换', label: 'IP 快速切换' },
-    { value: '账号共享嫌疑', label: '账号共享嫌疑' },
-    { value: '令牌泄露风险', label: '令牌泄露风险' },
-    { value: '滥用 API 资源', label: '滥用 API 资源' },
-    { value: 'LinuxDo 身份异常', label: 'LinuxDo 身份异常' },
-    { value: '其他', label: '其他' },
-]
-
-const REPORT_SEVERITIES = [
-    { value: 'low', label: '低' },
-    { value: 'medium', label: '中' },
-    { value: 'high', label: '高' },
-    { value: 'critical', label: '严重' },
 ]
 
 const WINDOW_LABELS: Record<string, string> = {
@@ -251,14 +256,6 @@ export function UserAnalysisDialog({
         disableTokens: boolean
         enableTokens: boolean
     }>({ open: false, type: 'ban', userId: 0, username: '', reason: '', disableTokens: true, enableTokens: false })
-    const [reportDialog, setReportDialog] = useState({
-        open: false,
-        reasonPreset: '',
-        reasonText: '',
-        severity: 'medium',
-    })
-    const [reportSubmitting, setReportSubmitting] = useState(false)
-    const [reportChecking, setReportChecking] = useState(false)
 
     // ── 获取分析数据 ──
     const fetchUserAnalysis = useCallback(async () => {
@@ -360,61 +357,6 @@ export function UserAnalysisDialog({
         finally { setLinuxDoLookupLoading(null) }
     }
 
-    const openReportDialog = async () => {
-        if (!analysis || reportChecking) return
-        setReportChecking(true)
-        try {
-            const response = await fetch(`${apiUrl}/api/abuse-broadcast/status`, { headers: getAuthHeaders() })
-            const res = await response.json()
-            const status = res.data
-            if (!res.success || !status?.enabled || !status?.configured) {
-                showToast('error', '未连接 Hub，请先到联合广播页配置并连接')
-                return
-            }
-            setReportDialog({ open: true, reasonPreset: '', reasonText: '', severity: 'medium' })
-        } catch {
-            showToast('error', '检查 Hub 连接失败')
-        } finally {
-            setReportChecking(false)
-        }
-    }
-
-    const submitReport = async () => {
-        if (!analysis || reportSubmitting) return
-        if (!reportDialog.reasonPreset && !reportDialog.reasonText.trim()) {
-            showToast('error', '请填写或选择通报原因')
-            return
-        }
-        setReportSubmitting(true)
-        try {
-            const response = await fetch(`${apiUrl}/api/abuse-broadcast/report-user`, {
-                method: 'POST',
-                headers: getAuthHeaders(),
-                body: JSON.stringify({
-                    user_id: analysis.user.id,
-                    window: analysisWindow,
-                    end_time: endTime,
-                    reason_preset: reportDialog.reasonPreset,
-                    reason_text: reportDialog.reasonText.trim(),
-                    severity: reportDialog.severity,
-                }),
-            })
-            const res = await response.json()
-            if (res.success) {
-                setReportDialog(prev => ({ ...prev, open: false }))
-                showToast('success', res.message || '通报成功')
-            } else {
-                const message = typeof res.error === 'string' ? res.error : res.error?.message
-                showToast('error', message || '通报失败')
-            }
-        } catch (e) {
-            console.error('Failed to report user:', e)
-            showToast('error', '通报失败')
-        } finally {
-            setReportSubmitting(false)
-        }
-    }
-
     // ── 封禁/解封 API ──
     const handleBanConfirm = async () => {
         setMutating(true)
@@ -450,21 +392,19 @@ export function UserAnalysisDialog({
         }
     }
 
-    const reportPreviewIPs = analysis?.top_ips.slice(0, 10) || []
-
     return (
         <>
-            <Dialog open={open} onOpenChange={onOpenChange}>
-                <DialogContent className="max-w-2xl w-full max-h-[85vh] flex flex-col p-0 gap-0 overflow-hidden rounded-xl border-border/50 shadow-2xl">
+            <Sheet open={open} onOpenChange={onOpenChange}>
+                <SheetContent side="right" className="sm:max-w-[700px] w-full flex flex-col p-0 gap-0 overflow-hidden">
                     {/* ── Header ── */}
-                    <DialogHeader className="p-5 border-b bg-muted/10 flex-shrink-0">
-                        <div className="flex justify-between items-start pr-6">
+                    <SheetHeader className="px-5 py-4 border-b border-border bg-card flex-shrink-0">
+                        <div className="flex justify-between items-start pr-8">
                             <div>
-                                <DialogTitle className="text-xl flex items-center gap-2">
-                                    <Eye className="h-5 w-5 text-primary" />
-                                    用户行为分析
-                                </DialogTitle>
-                                <DialogDescription className="mt-1.5 flex items-center gap-2 flex-wrap">
+                                <SheetTitle className="text-base font-semibold flex items-center gap-2">
+                                    <Eye className="h-4 w-4 text-muted-foreground" />
+                                    用户行为画像
+                                </SheetTitle>
+                                <SheetDescription className="mt-1.5 flex items-center gap-2 flex-wrap">
                                     <span>用户: <span className="font-mono text-foreground font-medium">{username}</span></span>
                                     <span className="text-muted-foreground">ID: {userId}</span>
                                     {headerExtra}
@@ -480,13 +420,13 @@ export function UserAnalysisDialog({
                                             <ExternalLink className="w-3 h-3" />
                                         </button>
                                     )}
-                                </DialogDescription>
+                                </SheetDescription>
                             </div>
                             {!hideWindowSelector && (
                                 <Select
                                     value={analysisWindow}
                                     onChange={(e) => setAnalysisWindow(e.target.value)}
-                                    className="w-28 h-8 text-sm"
+                                    className="w-28 h-8 text-xs"
                                 >
                                     {Object.entries(WINDOW_LABELS).map(([key, label]) => (
                                         <option key={key} value={key}>{label}</option>
@@ -494,7 +434,7 @@ export function UserAnalysisDialog({
                                 </Select>
                             )}
                         </div>
-                    </DialogHeader>
+                    </SheetHeader>
 
                     {/* ── Body ── */}
                     <div className="flex-1 overflow-y-auto p-5 min-h-0 bg-background">
@@ -911,6 +851,68 @@ export function UserAnalysisDialog({
                                     </div>
                                 )}
 
+                                {/* 登录会话与设备追踪 (NewAPI v1.0 user_sessions) */}
+                                {analysis.user_sessions?.supported && analysis.user_sessions.items.length > 0 && (
+                                    <div className="space-y-2.5">
+                                        <div className="flex items-center justify-between">
+                                            <h4 className="text-sm font-semibold text-muted-foreground flex items-center gap-2">
+                                                登录会话与设备 ({analysis.user_sessions.items.length})
+                                                <Badge variant="secondary" className="text-[10px] font-mono">
+                                                    {analysis.user_sessions.active_count} 活跃 · {analysis.user_sessions.unique_ips} IP
+                                                </Badge>
+                                            </h4>
+                                        </div>
+                                        <div className="rounded-lg border border-border overflow-hidden">
+                                            <Table>
+                                                <TableHeader>
+                                                    <TableRow className="h-8 bg-muted/40 hover:bg-muted/40">
+                                                        <TableHead className="h-8 text-xs">设备 / 客户端</TableHead>
+                                                        <TableHead className="h-8 text-xs">方式</TableHead>
+                                                        <TableHead className="h-8 text-xs">登录 IP / 位置</TableHead>
+                                                        <TableHead className="h-8 text-xs">状态</TableHead>
+                                                        <TableHead className="h-8 text-xs text-right">最近活跃</TableHead>
+                                                    </TableRow>
+                                                </TableHeader>
+                                                <TableBody>
+                                                    {analysis.user_sessions.items.slice(0, 8).map((sess, sIdx) => (
+                                                        <TableRow key={`${sess.sid_short}-${sIdx}`} className="h-8">
+                                                            <TableCell className="py-1.5 text-xs font-medium" title={sess.user_agent || ''}>
+                                                                <span>{sess.device_summary}</span>
+                                                                <span className="ml-1.5 text-[10px] font-mono text-muted-foreground">
+                                                                    #{sess.sid_short}
+                                                                </span>
+                                                            </TableCell>
+                                                            <TableCell className="py-1.5 text-xs font-mono text-muted-foreground">
+                                                                {sess.login_method || '-'}
+                                                            </TableCell>
+                                                            <TableCell className="py-1.5 text-xs font-mono">
+                                                                <span>{sess.ip || '-'}</span>
+                                                                {sess.geo_label && (
+                                                                    <span className="block text-[10px] font-sans text-muted-foreground">
+                                                                        {sess.geo_label}
+                                                                    </span>
+                                                                )}
+                                                            </TableCell>
+                                                            <TableCell className="py-1.5 text-xs">
+                                                                {sess.status === 'active' ? (
+                                                                    <Badge variant="success" className="text-[10px] px-1.5 py-0">活跃</Badge>
+                                                                ) : sess.status === 'revoked' ? (
+                                                                    <Badge variant="destructive" className="text-[10px] px-1.5 py-0" title={sess.revoked_reason || ''}>吊销</Badge>
+                                                                ) : (
+                                                                    <Badge variant="secondary" className="text-[10px] px-1.5 py-0">过期</Badge>
+                                                                )}
+                                                            </TableCell>
+                                                            <TableCell className="py-1.5 text-xs text-right text-muted-foreground tabular-nums whitespace-nowrap">
+                                                                {formatTime(sess.last_active_at || sess.created_at)}
+                                                            </TableCell>
+                                                        </TableRow>
+                                                    ))}
+                                                </TableBody>
+                                            </Table>
+                                        </div>
+                                    </div>
+                                )}
+
                                 {/* Recent Logs */}
                                 {showRecentLogs && analysis.recent_logs && analysis.recent_logs.length > 0 && (
                                     <div className="space-y-3">
@@ -933,7 +935,14 @@ export function UserAnalysisDialog({
                                                             <TableCell className="py-1.5 text-xs">
                                                                 {l.type === 5 ? <span className="text-red-500 font-medium">失败</span> : <span className="text-green-500">成功</span>}
                                                             </TableCell>
-                                                            <TableCell className="py-1.5 text-xs font-medium truncate max-w-[150px]" title={l.model_name}>{l.model_name}</TableCell>
+                                                            <TableCell className="py-1.5 text-xs font-medium truncate max-w-[160px]" title={l.upstream_request_id ? `${l.model_name} · UpstreamReq: ${l.upstream_request_id}` : l.model_name}>
+                                                                <span>{l.model_name}</span>
+                                                                {l.upstream_request_id && (
+                                                                    <span className="block text-[10px] font-mono text-muted-foreground truncate">
+                                                                        req: {l.upstream_request_id}
+                                                                    </span>
+                                                                )}
+                                                            </TableCell>
                                                             <TableCell className="py-1.5 text-xs text-right text-muted-foreground tabular-nums">{l.use_time}ms</TableCell>
                                                             <TableCell className="py-1.5 text-xs text-right text-muted-foreground font-mono">{l.ip}</TableCell>
                                                         </TableRow>
@@ -955,10 +964,10 @@ export function UserAnalysisDialog({
                     </div>
 
                     {/* ── Footer: Status + Actions ── */}
-                    <div className="p-5 border-t bg-muted/10 flex-shrink-0">
-                        <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2 text-sm">
-                                <span>当前状态:</span>
+                    <div className="px-5 py-3.5 border-t border-border bg-card flex-shrink-0">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                                <span>状态</span>
                                 {analysis ? (
                                     analysis.user.status === 2 ? (
                                         <Badge variant="destructive">已禁用</Badge>
@@ -966,43 +975,35 @@ export function UserAnalysisDialog({
                                         <Badge variant="success">正常</Badge>
                                     )
                                 ) : (
-                                    <span className="text-muted-foreground">-</span>
+                                    <span>-</span>
                                 )}
                             </div>
-                            <div className="flex gap-3">
-                                <Button variant="outline" onClick={() => onOpenChange(false)} disabled={mutating}>取消</Button>
-                                <Button
-                                    variant="outline"
-                                    onClick={() => void openReportDialog()}
-                                    disabled={!analysis || mutating || analysisLoading || reportChecking}
-                                    className="bg-blue-50 hover:bg-blue-100 text-blue-700 border-blue-200"
-                                >
-                                    {reportChecking ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RadioTower className="h-4 w-4 mr-2" />}
-                                    通报
-                                </Button>
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={mutating}>关闭</Button>
                                 {analysis?.user.in_whitelist ? (
                                     <Button
                                         variant="outline"
+                                        size="sm"
                                         onClick={() => { if (!analysis) return; removeFromWhitelist(analysis.user.id) }}
                                         disabled={mutating || analysisLoading}
-                                        className="bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200"
                                     >
-                                        <ShieldX className="h-4 w-4 mr-2" />
-                                        移除白名单
+                                        <ShieldX className="h-3.5 w-3.5 mr-1.5" />
+                                        移出白名单
                                     </Button>
                                 ) : (
                                     <Button
                                         variant="outline"
+                                        size="sm"
                                         onClick={() => { if (!analysis) return; addToWhitelist(analysis.user.id) }}
                                         disabled={mutating || analysisLoading}
-                                        className="bg-purple-50 hover:bg-purple-100 text-purple-700 border-purple-200"
                                     >
-                                        <ShieldCheck className="h-4 w-4 mr-2" />
-                                        加入白名单
+                                        <ShieldCheck className="h-3.5 w-3.5 mr-1.5" />
+                                        加白名单
                                     </Button>
                                 )}
                                 {analysis?.user.status === 2 ? (
                                     <Button
+                                        size="sm"
                                         onClick={() => {
                                             if (!analysis) return
                                             setBanConfirmDialog({
@@ -1012,14 +1013,15 @@ export function UserAnalysisDialog({
                                             })
                                         }}
                                         disabled={mutating || analysisLoading}
-                                        className="min-w-28 bg-green-600 hover:bg-green-700"
+                                        className="bg-emerald-600 text-white hover:bg-emerald-700"
                                     >
-                                        <ShieldCheck className="h-4 w-4 mr-2" />
+                                        <ShieldCheck className="h-3.5 w-3.5 mr-1.5" />
                                         解除封禁
                                     </Button>
                                 ) : (
                                     <Button
                                         variant="destructive"
+                                        size="sm"
                                         onClick={() => {
                                             if (!analysis) return
                                             setBanConfirmDialog({
@@ -1029,105 +1031,16 @@ export function UserAnalysisDialog({
                                             })
                                         }}
                                         disabled={mutating || analysisLoading}
-                                        className="min-w-28"
                                     >
-                                        <ShieldBan className="h-4 w-4 mr-2" />
+                                        <ShieldBan className="h-3.5 w-3.5 mr-1.5" />
                                         立即封禁
                                     </Button>
                                 )}
                             </div>
                         </div>
                     </div>
-                </DialogContent>
-            </Dialog>
-
-            {/* ── Abuse Broadcast Report Dialog ── */}
-            <Dialog open={reportDialog.open} onOpenChange={(o) => setReportDialog(prev => ({ ...prev, open: o }))}>
-                <DialogContent className="max-w-[640px] w-full rounded-xl gap-5 p-6 overflow-visible">
-                    <DialogHeader className="space-y-2">
-                        <DialogTitle className="flex items-center gap-2 text-lg">
-                            <RadioTower className="h-5 w-5 text-blue-600" />
-                            通报到 Hub
-                        </DialogTitle>
-                        <DialogDescription className="text-sm">
-                            将当前用户的 LinuxDo ID、来源 IP 和风险摘要提交到联合广播 Hub。
-                        </DialogDescription>
-                    </DialogHeader>
-
-                    <div className="grid gap-4">
-                        <div className="rounded-lg border bg-muted/20 p-3 space-y-3">
-                            <div className="text-sm font-medium">将上报的身份信息</div>
-                            <div className="flex flex-wrap gap-2 text-xs">
-                                {analysis?.user.linux_do_id && (
-                                    <Badge variant="warning" className="font-mono">LinuxDo: {analysis.user.linux_do_id}</Badge>
-                                )}
-                                {reportPreviewIPs.map((item) => (
-                                    <Badge key={item.ip} variant="secondary" className="font-mono">{item.ip}</Badge>
-                                ))}
-                                {!analysis?.user.linux_do_id && reportPreviewIPs.length === 0 && (
-                                    <span className="text-muted-foreground">暂无可上报的 LinuxDo ID 或 IP</span>
-                                )}
-                            </div>
-                        </div>
-
-                        <div className="grid gap-2">
-                            <label className="text-sm font-medium">预设通报原因</label>
-                            <Select
-                                value={reportDialog.reasonPreset}
-                                onChange={(e) => setReportDialog(prev => ({ ...prev, reasonPreset: e.target.value }))}
-                                className="w-full"
-                            >
-                                {REPORT_REASONS.map((option) => (
-                                    <option key={option.value} value={option.value}>{option.label}</option>
-                                ))}
-                            </Select>
-                        </div>
-
-                        <div className="grid gap-2">
-                            <label className="text-sm font-medium">严重级别</label>
-                            <Select
-                                value={reportDialog.severity}
-                                onChange={(e) => setReportDialog(prev => ({ ...prev, severity: e.target.value }))}
-                                className="w-full"
-                            >
-                                {REPORT_SEVERITIES.map((option) => (
-                                    <option key={option.value} value={option.value}>{option.label}</option>
-                                ))}
-                            </Select>
-                        </div>
-
-                        <div className="grid gap-2">
-                            <label className="text-sm font-medium">补充说明</label>
-                            <textarea
-                                value={reportDialog.reasonText}
-                                onChange={(e) => setReportDialog(prev => ({ ...prev, reasonText: e.target.value }))}
-                                rows={4}
-                                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                                placeholder="可以补充为什么判断为异常，例如多站共享、IP 频繁跳动、LinuxDo 身份异常等。"
-                            />
-                        </div>
-                    </div>
-
-                    <DialogFooter className="gap-2 sm:gap-0">
-                        <Button
-                            variant="ghost"
-                            onClick={() => setReportDialog(prev => ({ ...prev, open: false }))}
-                            disabled={reportSubmitting}
-                            className="flex-1 sm:flex-none"
-                        >
-                            取消
-                        </Button>
-                        <Button
-                            onClick={() => void submitReport()}
-                            disabled={reportSubmitting || (!reportDialog.reasonPreset && !reportDialog.reasonText.trim())}
-                            className="flex-1 sm:flex-none min-w-[100px]"
-                        >
-                            {reportSubmitting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RadioTower className="h-4 w-4 mr-2" />}
-                            确认通报
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
+                </SheetContent>
+            </Sheet>
 
             {/* ── Ban Confirm Dialog ── */}
             <Dialog open={banConfirmDialog.open} onOpenChange={(o) => setBanConfirmDialog(prev => ({ ...prev, open: o }))}>

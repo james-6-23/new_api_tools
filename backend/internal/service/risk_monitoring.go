@@ -484,6 +484,12 @@ func (s *RiskMonitoringService) GetUserAnalysis(userID int64, windowSeconds int6
 		}
 	}
 
+	caps := DetectSchemaCapabilities(s.db, s.logDB)
+	upstreamReqExpr := "'' as upstream_request_id"
+	if caps.LogsUpstreamReqID {
+		upstreamReqExpr = "COALESCE(upstream_request_id, '') as upstream_request_id"
+	}
+
 	// ClickHouse compatibility ids are commonly zero, so use the real sort key.
 	recentChannelNameExpr := "COALESCE(channel_name, '')"
 	recentOrder := "id DESC"
@@ -501,11 +507,12 @@ func (s *RiskMonitoringService) GetUserAnalysis(userID int64, windowSeconds int6
 			COALESCE(channel_id, 0) as channel_id,
 			%s as channel_name,
 			COALESCE(token_id, 0) as token_id,
-			COALESCE(token_name, '') as token_name
+			COALESCE(token_name, '') as token_name,
+			%s
 		FROM logs
 		WHERE user_id = ? AND created_at >= ? AND created_at <= ? AND type IN (2, 5)
 		ORDER BY %s
-		LIMIT 50`, recentChannelNameExpr, recentOrder))
+		LIMIT 50`, recentChannelNameExpr, upstreamReqExpr, recentOrder))
 
 	recentLogs, _ := s.logDB.Query(recentLogsQuery, userID, startTime, now)
 	if recentLogs == nil {
@@ -515,19 +522,28 @@ func (s *RiskMonitoringService) GetUserAnalysis(userID int64, windowSeconds int6
 		s.enrichChannelNames(recentLogs)
 	}
 
+	var userSessions map[string]interface{}
+	if caps.UserSessions {
+		obsSvc := &ObservabilityService{db: s.db, logDB: s.logDB}
+		if sessData, sErr := obsSvc.GetUserSessions(userID, 15); sErr == nil {
+			userSessions = sessData
+		}
+	}
+
 	result := map[string]interface{}{
 		"range": map[string]interface{}{
 			"start_time":     startTime,
 			"end_time":       now,
 			"window_seconds": windowSeconds,
 		},
-		"user":         userInfo,
-		"summary":      summary,
-		"risk":         risk,
-		"top_models":   topModels,
-		"top_channels": topChannels,
-		"top_ips":      topIPs,
-		"recent_logs":  recentLogs,
+		"user":          userInfo,
+		"summary":       summary,
+		"risk":          risk,
+		"top_models":    topModels,
+		"top_channels":  topChannels,
+		"top_ips":       topIPs,
+		"recent_logs":   recentLogs,
+		"user_sessions": userSessions,
 	}
 
 	return result, nil

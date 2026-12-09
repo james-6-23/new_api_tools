@@ -3,8 +3,11 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/new-api-tools/backend/internal/util"
 )
 
 func seedUserIncomeTables(t *testing.T) {
@@ -139,5 +142,34 @@ func TestExportTopUpsToCSV_WithoutUserID_KeepsLegacyHeader(t *testing.T) {
 	}
 	if strings.Contains(out, "===== 统计摘要 =====") {
 		t.Errorf("global export should not append user summary")
+	}
+}
+
+func TestTopUpQueries_RejectSixDigitYearAndInvertedRange(t *testing.T) {
+	seedUserIncomeTables(t)
+	uid := int64(42)
+
+	// Reproduces the exact bug from UI screenshot: StartDate="202611-11-20", EndDate="2026-11-20"
+	// Previously StartDate failed parsing silently and leaked all historical records <= EndDate.
+	for _, tc := range []struct {
+		start string
+		end   string
+	}{
+		{start: "202611-11-20", end: "2026-11-20"},
+		{start: "2026-11-25", end: "2026-11-20"},
+	} {
+		if _, err := ListTopUpRecords(ListTopUpParams{UserID: &uid, StartDate: tc.start, EndDate: tc.end}); !errors.Is(err, util.ErrInvalidDateFilter) {
+			t.Errorf("ListTopUpRecords(%q, %q) err=%v, want ErrInvalidDateFilter", tc.start, tc.end, err)
+		}
+		if _, err := GetTopUpStatistics(tc.start, tc.end); !errors.Is(err, util.ErrInvalidDateFilter) {
+			t.Errorf("GetTopUpStatistics(%q, %q) err=%v, want ErrInvalidDateFilter", tc.start, tc.end, err)
+		}
+		if _, err := GetUserQuotaIncomeSummary(uid, tc.start, tc.end); !errors.Is(err, util.ErrInvalidDateFilter) {
+			t.Errorf("GetUserQuotaIncomeSummary(%q, %q) err=%v, want ErrInvalidDateFilter", tc.start, tc.end, err)
+		}
+		var buf bytes.Buffer
+		if err := ExportTopUpsToCSV(context.Background(), &buf, ListTopUpParams{UserID: &uid, StartDate: tc.start, EndDate: tc.end}); !errors.Is(err, util.ErrInvalidDateFilter) {
+			t.Errorf("ExportTopUpsToCSV(%q, %q) err=%v, want ErrInvalidDateFilter", tc.start, tc.end, err)
+		}
 	}
 }

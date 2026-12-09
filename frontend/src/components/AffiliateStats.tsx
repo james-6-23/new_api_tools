@@ -4,7 +4,6 @@ import {
   Loader2,
   RefreshCw,
   Search,
-  Filter,
   ChevronDown,
   ChevronRight,
   TrendingUp,
@@ -12,8 +11,8 @@ import {
   Receipt,
   CircleDollarSign,
   Wallet,
+  X,
 } from 'lucide-react'
-import { Card, CardContent, CardHeader, CardTitle } from './ui/card'
 import { Button } from './ui/button'
 import { Badge } from './ui/badge'
 import { Input } from './ui/input'
@@ -26,9 +25,19 @@ import {
   TableRow,
 } from './ui/table'
 import { StatCard } from './StatCard'
+import { PageHeader, FilterToolbar, EmptyState, PaginationBar } from './ui/page-shell'
+import { Skeleton, TableSkeleton } from './ui/skeleton'
 import { useToast } from './Toast'
 import { useAuth } from '../contexts/AuthContext'
+import { useInspector } from '../contexts/InspectorContext'
 import { cn } from '../lib/utils'
+import {
+  DATE_MIN,
+  DATE_MAX,
+  sanitizeDateInput,
+  validateSingleDate,
+  validateDateRange,
+} from '../lib/date'
 
 interface AffiliateRow {
   inviter_id: number
@@ -86,16 +95,22 @@ const SORTABLE: Record<SortBy, string> = {
 }
 
 const formatMoney = (n: number) => `¥${(n || 0).toFixed(2)}`
-const formatAmount = (n: number) => (n || 0).toLocaleString()
+const formatAmount = (n: number) => (n || 0).toLocaleString('zh-CN')
 const formatTime = (ts: number | null | undefined) =>
-  ts ? new Date(ts * 1000).toLocaleString('zh-CN', {
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit',
-  }) : '-'
+  ts
+    ? new Date(ts * 1000).toLocaleString('zh-CN', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : '-'
 
 export function AffiliateStats() {
   const { showToast } = useToast()
   const { token } = useAuth()
+  const { inspectUser } = useInspector()
 
   const [rows, setRows] = useState<AffiliateRow[]>([])
   const [summary, setSummary] = useState<AffiliateSummary | null>(null)
@@ -119,11 +134,16 @@ export function AffiliateStats() {
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailRows, setDetailRows] = useState<TopUpDetailRow[]>([])
 
+  const dateRangeError = validateDateRange(startDate, endDate)
+
   const apiUrl = import.meta.env.VITE_API_URL || ''
-  const authHeaders = useMemo(() => ({
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${token}`,
-  }), [token])
+  const authHeaders = useMemo(
+    () => ({
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    }),
+    [token]
+  )
 
   const buildParams = useCallback(() => {
     const p = new URLSearchParams()
@@ -134,6 +154,7 @@ export function AffiliateStats() {
   }, [search, startDate, endDate])
 
   const fetchList = useCallback(async () => {
+    if (dateRangeError) return
     setLoading(true)
     try {
       const params = buildParams()
@@ -141,7 +162,9 @@ export function AffiliateStats() {
       params.append('page_size', String(pageSize))
       params.append('sort_by', sortBy)
       params.append('sort_dir', sortDir)
-      const res = await fetch(`${apiUrl}/api/users/affiliate-stats?${params.toString()}`, { headers: authHeaders })
+      const res = await fetch(`${apiUrl}/api/users/affiliate-stats?${params.toString()}`, {
+        headers: authHeaders,
+      })
       const data = await res.json()
       if (data.success) {
         const result: PaginatedResponse = data.data
@@ -157,12 +180,16 @@ export function AffiliateStats() {
     } finally {
       setLoading(false)
     }
-  }, [apiUrl, authHeaders, buildParams, page, sortBy, sortDir, showToast])
+  }, [apiUrl, authHeaders, buildParams, page, sortBy, sortDir, dateRangeError, showToast])
 
   const fetchSummary = useCallback(async () => {
+    if (dateRangeError) return
     setSummaryLoading(true)
     try {
-      const res = await fetch(`${apiUrl}/api/users/affiliate-stats/summary?${buildParams().toString()}`, { headers: authHeaders })
+      const res = await fetch(
+        `${apiUrl}/api/users/affiliate-stats/summary?${buildParams().toString()}`,
+        { headers: authHeaders }
+      )
       const data = await res.json()
       if (data.success) setSummary(data.data)
     } catch (e) {
@@ -170,12 +197,18 @@ export function AffiliateStats() {
     } finally {
       setSummaryLoading(false)
     }
-  }, [apiUrl, authHeaders, buildParams])
+  }, [apiUrl, authHeaders, buildParams, dateRangeError])
 
-  useEffect(() => { fetchList() }, [fetchList])
-  useEffect(() => { fetchSummary() }, [fetchSummary])
-  // 任何筛选条件变化都回到第一页
-  useEffect(() => { setPage(1); setExpandedId(null) }, [search, startDate, endDate, sortBy, sortDir])
+  useEffect(() => {
+    fetchList()
+  }, [fetchList])
+  useEffect(() => {
+    fetchSummary()
+  }, [fetchSummary])
+  useEffect(() => {
+    setPage(1)
+    setExpandedId(null)
+  }, [search, startDate, endDate, sortBy, sortDir])
 
   const handleRefresh = async () => {
     setRefreshing(true)
@@ -186,20 +219,30 @@ export function AffiliateStats() {
 
   const applySearch = () => setSearch(searchInput.trim())
 
+  const resetFilters = () => {
+    setSearchInput('')
+    setSearch('')
+    setStartDate('')
+    setEndDate('')
+  }
+
   const toggleSort = (col: SortBy) => {
     if (sortBy === col) {
-      setSortDir(d => (d === 'asc' ? 'desc' : 'asc'))
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))
     } else {
       setSortBy(col)
       setSortDir('desc')
     }
   }
 
-  // 展开某一行：请求该邀请人名下被邀请人的最近成功充值
   const toggleExpand = async (inviterId: number) => {
     if (expandedId === inviterId) {
       setExpandedId(null)
       setDetailRows([])
+      return
+    }
+    if (dateRangeError) {
+      showToast('error', dateRangeError)
       return
     }
     setExpandedId(inviterId)
@@ -230,277 +273,379 @@ export function AffiliateStats() {
 
   const sortIndicator = (col: SortBy) => {
     if (sortBy !== col) return null
-    return <span className="ml-1 text-xs text-muted-foreground">{sortDir === 'asc' ? '↑' : '↓'}</span>
+    return <span className="ml-1 text-[11px] text-foreground">{sortDir === 'asc' ? '↑' : '↓'}</span>
   }
 
+  const hasFilters = Boolean(search || startDate || endDate)
+
   return (
-    <div className="space-y-6 animate-in fade-in duration-300">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h3 className="text-xl font-bold tracking-tight">邀请返利统计</h3>
-          <p className="text-muted-foreground text-sm mt-1">
-            按邀请人聚合被邀请用户的成功充值金额，用于核算返利与排查异常
-          </p>
-        </div>
-        <div className="flex items-center gap-3 flex-wrap">
-          <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing || loading} className="h-9">
-            <RefreshCw className={cn('h-4 w-4 mr-2', refreshing && 'animate-spin')} />
+    <div className="space-y-5">
+      <PageHeader
+        title="邀请返利统计"
+        description="按邀请人聚合被邀请用户的成功充值金额，用于核算返利与排查异常刷单"
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleRefresh}
+            disabled={refreshing || loading}
+            className="h-8 gap-1.5 text-xs"
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
             刷新
           </Button>
+        }
+      />
+
+      {/* Statistics Cards */}
+      {summaryLoading && !summary ? (
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <Skeleton key={i} className="h-24" />
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+          <StatCard
+            title="有效邀请人"
+            value={summary?.total_inviters || 0}
+            subValue="产生被邀成交"
+            icon={Users}
+          />
+          <StatCard
+            title="被邀充值人数"
+            value={summary?.total_invitees || 0}
+            subValue="完成首充或续充"
+            icon={UserCheck}
+          />
+          <StatCard
+            title="成功充值笔数"
+            value={summary?.total_topup_count || 0}
+            subValue="已核销订单数"
+            icon={Receipt}
+          />
+          <StatCard
+            title="累计入账额度"
+            value={formatAmount(summary?.total_amount || 0)}
+            subValue="USD quota"
+            icon={CircleDollarSign}
+          />
+          <StatCard
+            title="累计实付金额"
+            value={formatMoney(summary?.total_money || 0)}
+            subValue="人民币实收合计"
+            icon={Wallet}
+            color="emerald"
+          />
+        </div>
+      )}
+
+      {/* Filter Toolbar */}
+      <div className="space-y-2">
+        <FilterToolbar
+          rightSlot={
+            <Badge variant="secondary" className="text-[11px] font-normal tabular-nums">
+              {total.toLocaleString('zh-CN')} 位邀请人
+            </Badge>
+          }
+        >
+          <div className="relative w-full sm:w-64">
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              placeholder="搜索邀请人 username / 显示名..."
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') applySearch()
+              }}
+              className="pl-8 h-8 text-xs"
+            />
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Input
+              type="date"
+              min={DATE_MIN}
+              max={endDate && !validateSingleDate(endDate) ? endDate : DATE_MAX}
+              value={startDate}
+              onChange={(e) => setStartDate(sanitizeDateInput(e.target.value))}
+              className={cn(
+                'h-8 w-36 text-xs tabular-nums',
+                dateRangeError && 'border-destructive focus-visible:ring-destructive'
+              )}
+              title="起始日期 (1970–2099)"
+            />
+            <span className="text-xs text-muted-foreground">至</span>
+            <Input
+              type="date"
+              min={startDate && !validateSingleDate(startDate) ? startDate : DATE_MIN}
+              max={DATE_MAX}
+              value={endDate}
+              onChange={(e) => setEndDate(sanitizeDateInput(e.target.value))}
+              className={cn(
+                'h-8 w-36 text-xs tabular-nums',
+                dateRangeError && 'border-destructive focus-visible:ring-destructive'
+              )}
+              title="结束日期 (1970–2099)"
+            />
+            {dateRangeError && (
+              <span className="text-xs text-destructive font-medium">{dateRangeError}</span>
+            )}
+          </div>
+          <Button onClick={applySearch} size="sm" className="h-8 text-xs">
+            搜索
+          </Button>
+          {hasFilters && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={resetFilters}
+              className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1"
+            >
+              <X className="h-3.5 w-3.5" />
+              重置
+            </Button>
+          )}
+        </FilterToolbar>
+
+        {/* Quick Sort Strip */}
+        <div className="flex items-center gap-1.5 flex-wrap text-xs text-muted-foreground px-0.5">
+          <span className="text-[11px]">排序维度：</span>
+          {(Object.keys(SORTABLE) as SortBy[]).map((col) => (
+            <button
+              key={col}
+              type="button"
+              onClick={() => toggleSort(col)}
+              className={cn(
+                'px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors',
+                sortBy === col
+                  ? 'bg-foreground text-background border-foreground'
+                  : 'border-border bg-card text-muted-foreground hover:text-foreground hover:bg-accent/50'
+              )}
+            >
+              {SORTABLE[col]}
+              {sortBy === col && (
+                <span className="ml-0.5">{sortDir === 'asc' ? '↑' : '↓'}</span>
+              )}
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* Statistics Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
-        <StatCard
-          title="有效邀请人"
-          value={summaryLoading ? '-' : `${summary?.total_inviters || 0} 人`}
-          icon={Users}
-          color="indigo"
-          className="border-l-4 border-l-indigo-500"
-        />
-        <StatCard
-          title="被邀充值人数"
-          value={summaryLoading ? '-' : `${summary?.total_invitees || 0} 人`}
-          icon={UserCheck}
-          color="cyan"
-          className="border-l-4 border-l-cyan-500"
-        />
-        <StatCard
-          title="成功充值笔数"
-          value={summaryLoading ? '-' : `${summary?.total_topup_count || 0} 笔`}
-          icon={Receipt}
-          color="emerald"
-          className="border-l-4 border-l-emerald-500"
-        />
-        <StatCard
-          title="累计入账额度"
-          value={summaryLoading ? '-' : `${formatAmount(summary?.total_amount || 0)}`}
-          subValue="USD quota"
-          icon={CircleDollarSign}
-          color="amber"
-          className="border-l-4 border-l-amber-500"
-        />
-        <StatCard
-          title="累计实付金额"
-          value={summaryLoading ? '-' : formatMoney(summary?.total_money || 0)}
-          icon={Wallet}
-          color="rose"
-          className="border-l-4 border-l-rose-500"
-        />
-      </div>
-
-      {/* Filters */}
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base font-medium flex items-center gap-2">
-            <Filter className="w-4 h-4" />
-            筛选条件
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="搜索邀请人 username / display_name"
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') applySearch() }}
-                className="pl-9 h-9"
-              />
-            </div>
-            <Input
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="h-9"
-              placeholder="起始日期"
-            />
-            <Input
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="h-9"
-              placeholder="结束日期"
-            />
-            <Button onClick={applySearch} variant="default" size="sm" className="h-9">
-              <Search className="h-4 w-4 mr-2" />
-              应用搜索
-            </Button>
-          </div>
-          <div className="mt-3 flex flex-wrap gap-2 text-xs text-muted-foreground">
-            <span>排序：</span>
-            {(Object.keys(SORTABLE) as SortBy[]).map(col => (
-              <button
-                key={col}
-                onClick={() => toggleSort(col)}
-                className={cn(
-                  'px-2 py-0.5 rounded border transition-colors',
-                  sortBy === col ? 'bg-primary text-primary-foreground border-primary' : 'hover:bg-muted',
-                )}
-              >
-                {SORTABLE[col]}{sortIndicator(col)}
-              </button>
-            ))}
-          </div>
-        </CardContent>
-      </Card>
-
       {/* Table */}
-      <Card>
-        <CardHeader className="pb-3 flex flex-row items-center justify-between">
-          <CardTitle className="text-base font-medium flex items-center gap-2">
-            <TrendingUp className="w-4 h-4" />
-            邀请返利明细
-            <Badge variant="outline" className="ml-2">{total} 个邀请人</Badge>
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          {loading ? (
-            <div className="flex items-center justify-center py-12 text-muted-foreground">
-              <Loader2 className="h-5 w-5 mr-2 animate-spin" />
-              加载中...
-            </div>
-          ) : rows.length === 0 ? (
-            <div className="py-12 text-center text-muted-foreground text-sm">暂无邀请返利数据</div>
-          ) : (
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-8"></TableHead>
-                    <TableHead>邀请人</TableHead>
-                    <TableHead className="text-right cursor-pointer select-none" onClick={() => toggleSort('aff_count')}>
-                      邀请数{sortIndicator('aff_count')}
-                    </TableHead>
-                    <TableHead className="text-right cursor-pointer select-none" onClick={() => toggleSort('invitee_count')}>
-                      充值人数{sortIndicator('invitee_count')}
-                    </TableHead>
-                    <TableHead className="text-right cursor-pointer select-none" onClick={() => toggleSort('success_topup_count')}>
-                      充值笔数{sortIndicator('success_topup_count')}
-                    </TableHead>
-                    <TableHead className="text-right cursor-pointer select-none" onClick={() => toggleSort('success_amount')}>
-                      累计额度{sortIndicator('success_amount')}
-                    </TableHead>
-                    <TableHead className="text-right cursor-pointer select-none" onClick={() => toggleSort('success_money')}>
-                      累计金额{sortIndicator('success_money')}
-                    </TableHead>
-                    <TableHead className="cursor-pointer select-none" onClick={() => toggleSort('last_topup_at')}>
-                      最近充值{sortIndicator('last_topup_at')}
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rows.flatMap(row => {
-                    const main = (
-                      <TableRow
-                        key={row.inviter_id}
-                        className="cursor-pointer hover:bg-muted/40"
-                        onClick={() => toggleExpand(row.inviter_id)}
-                      >
-                        <TableCell>
-                          {expandedId === row.inviter_id
-                            ? <ChevronDown className="h-4 w-4 text-muted-foreground" />
-                            : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-col">
-                            <span className="font-medium">{row.inviter_username || `#${row.inviter_id}`}</span>
-                            {row.inviter_display_name && row.inviter_display_name !== row.inviter_username && (
-                              <span className="text-xs text-muted-foreground">{row.inviter_display_name}</span>
+      {loading && rows.length === 0 ? (
+        <TableSkeleton rows={6} columns={7} />
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon={TrendingUp}
+          title="暂无邀请返利数据"
+          description={
+            hasFilters
+              ? '当前检索词或日期范围内没有匹配的邀请充值记录'
+              : '尚无产生被邀请用户成功充值的邀请人记录'
+          }
+          action={
+            hasFilters ? (
+              <Button variant="outline" size="sm" onClick={resetFilters}>
+                清除筛选条件
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-9"></TableHead>
+                <TableHead>邀请人</TableHead>
+                <TableHead
+                  className="text-right cursor-pointer select-none hover:text-foreground"
+                  onClick={() => toggleSort('aff_count')}
+                >
+                  邀请数{sortIndicator('aff_count')}
+                </TableHead>
+                <TableHead
+                  className="text-right cursor-pointer select-none hover:text-foreground"
+                  onClick={() => toggleSort('invitee_count')}
+                >
+                  充值人数{sortIndicator('invitee_count')}
+                </TableHead>
+                <TableHead
+                  className="text-right cursor-pointer select-none hover:text-foreground"
+                  onClick={() => toggleSort('success_topup_count')}
+                >
+                  充值笔数{sortIndicator('success_topup_count')}
+                </TableHead>
+                <TableHead
+                  className="text-right cursor-pointer select-none hover:text-foreground"
+                  onClick={() => toggleSort('success_amount')}
+                >
+                  累计额度{sortIndicator('success_amount')}
+                </TableHead>
+                <TableHead
+                  className="text-right cursor-pointer select-none hover:text-foreground"
+                  onClick={() => toggleSort('success_money')}
+                >
+                  累计金额{sortIndicator('success_money')}
+                </TableHead>
+                <TableHead
+                  className="cursor-pointer select-none hover:text-foreground"
+                  onClick={() => toggleSort('last_topup_at')}
+                >
+                  最近充值{sortIndicator('last_topup_at')}
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.flatMap((row) => {
+                const isExpanded = expandedId === row.inviter_id
+                const main = (
+                  <TableRow
+                    key={row.inviter_id}
+                    className="cursor-pointer"
+                    onClick={() => toggleExpand(row.inviter_id)}
+                  >
+                    <TableCell className="w-9">
+                      {isExpanded ? (
+                        <ChevronDown className="h-4 w-4 text-muted-foreground" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-col items-start">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            inspectUser(row.inviter_id, row.inviter_username || undefined)
+                          }}
+                          className="text-sm font-medium text-foreground hover:text-primary hover:underline underline-offset-4 text-left"
+                          title="点击查看该邀请人用户画像"
+                        >
+                          {row.inviter_username || `#${row.inviter_id}`}
+                        </button>
+                        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span className="font-mono tabular-nums">#{row.inviter_id}</span>
+                          {row.inviter_display_name &&
+                            row.inviter_display_name !== row.inviter_username && (
+                              <span className="truncate max-w-[140px]">
+                                · {row.inviter_display_name}
+                              </span>
                             )}
-                            <span className="text-[10px] text-muted-foreground">ID: {row.inviter_id}</span>
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right" title="users.aff_count（NewAPI 自维护，仅作旁证）">
-                          <span className="text-muted-foreground">{row.aff_count}</span>
-                        </TableCell>
-                        <TableCell className="text-right">{row.invitee_count}</TableCell>
-                        <TableCell className="text-right">{row.success_topup_count}</TableCell>
-                        <TableCell className="text-right">{formatAmount(row.success_amount)}</TableCell>
-                        <TableCell className="text-right font-semibold text-primary">{formatMoney(row.success_money)}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{formatTime(row.last_topup_at)}</TableCell>
-                      </TableRow>
-                    )
-                    if (expandedId !== row.inviter_id) return [main]
-                    const detail = (
-                      <TableRow key={`${row.inviter_id}-detail`} className="bg-muted/20 hover:bg-muted/20">
-                        <TableCell></TableCell>
-                        <TableCell colSpan={7} className="py-3">
-                          {detailLoading ? (
-                            <div className="flex items-center text-sm text-muted-foreground">
-                              <Loader2 className="h-4 w-4 mr-2 animate-spin" />加载明细...
-                            </div>
-                          ) : detailRows.length === 0 ? (
-                            <div className="text-sm text-muted-foreground">该邀请人名下暂无成功充值记录</div>
-                          ) : (
-                            <div>
-                              <div className="text-xs text-muted-foreground mb-2">
-                                最近 {detailRows.length} 条被邀请人成功充值（按完成时间倒序）
-                              </div>
-                              <Table>
-                                <TableHeader>
-                                  <TableRow>
-                                    <TableHead>充值 ID</TableHead>
-                                    <TableHead>被邀请人</TableHead>
-                                    <TableHead className="text-right">额度</TableHead>
-                                    <TableHead className="text-right">金额</TableHead>
-                                    <TableHead>完成时间</TableHead>
-                                  </TableRow>
-                                </TableHeader>
-                                <TableBody>
-                                  {detailRows.map(d => (
-                                    <TableRow key={d.id}>
-                                      <TableCell className="text-xs">{d.id}</TableCell>
-                                      <TableCell>
-                                        {d.username || `#${d.user_id}`}
-                                        <span className="text-[10px] text-muted-foreground ml-2">ID:{d.user_id}</span>
-                                      </TableCell>
-                                      <TableCell className="text-right">{formatAmount(d.amount)}</TableCell>
-                                      <TableCell className="text-right font-medium">{formatMoney(d.money)}</TableCell>
-                                      <TableCell className="text-xs text-muted-foreground">{formatTime(d.complete_time)}</TableCell>
-                                    </TableRow>
-                                  ))}
-                                </TableBody>
-                              </Table>
-                            </div>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    )
-                    return [main, detail]
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-          )}
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell
+                      className="text-right tabular-nums text-muted-foreground"
+                      title="users.aff_count（NewAPI 自维护，仅作旁证）"
+                    >
+                      {row.aff_count.toLocaleString('zh-CN')}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {row.invitee_count.toLocaleString('zh-CN')}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {row.success_topup_count.toLocaleString('zh-CN')}
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums text-xs sm:text-sm">
+                      {formatAmount(row.success_amount)}
+                    </TableCell>
+                    <TableCell className="text-right font-mono font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                      {formatMoney(row.success_money)}
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+                      {formatTime(row.last_topup_at)}
+                    </TableCell>
+                  </TableRow>
+                )
 
-          {/* Pagination */}
-          {!loading && rows.length > 0 && (
-            <div className="flex items-center justify-between mt-4 text-sm text-muted-foreground">
-              <div>
-                第 {page} / {totalPages} 页，共 {total} 个邀请人
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setPage(p => Math.max(1, p - 1))}
-                  disabled={page <= 1}
-                >上一页</Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setPage(p => Math.min(totalPages, p + 1))}
-                  disabled={page >= totalPages}
-                >下一页</Button>
-              </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+                if (!isExpanded) return [main]
+
+                const detail = (
+                  <TableRow
+                    key={`${row.inviter_id}-detail`}
+                    className="bg-muted/20 hover:bg-muted/20"
+                  >
+                    <TableCell></TableCell>
+                    <TableCell colSpan={7} className="py-3">
+                      {detailLoading ? (
+                        <div className="flex items-center text-xs text-muted-foreground py-2">
+                          <Loader2 className="h-3.5 w-3.5 mr-2 animate-spin" />
+                          正在加载被邀充值明细...
+                        </div>
+                      ) : detailRows.length === 0 ? (
+                        <div className="text-xs text-muted-foreground py-2">
+                          该邀请人名下暂无成功充值记录
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <div className="text-[11px] text-muted-foreground tabular-nums">
+                            最近 {detailRows.length} 条被邀请人成功充值（按完成时间倒序）
+                          </div>
+                          <Table>
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead className="w-24">充值 ID</TableHead>
+                                <TableHead>被邀请人</TableHead>
+                                <TableHead className="text-right">额度</TableHead>
+                                <TableHead className="text-right">实付金额</TableHead>
+                                <TableHead>完成时间</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {detailRows.map((d) => (
+                                <TableRow key={d.id}>
+                                  <TableCell className="text-xs font-mono tabular-nums text-muted-foreground">
+                                    #{d.id}
+                                  </TableCell>
+                                  <TableCell className="text-xs">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        inspectUser(d.user_id, d.username || undefined)
+                                      }
+                                      className="font-medium text-foreground hover:text-primary hover:underline underline-offset-4"
+                                      title="点击查看被邀请人画像"
+                                    >
+                                      {d.username || `#${d.user_id}`}
+                                    </button>
+                                    <span className="text-[11px] font-mono tabular-nums text-muted-foreground ml-1.5">
+                                      #{d.user_id}
+                                    </span>
+                                  </TableCell>
+                                  <TableCell className="text-right font-mono text-xs tabular-nums">
+                                    {formatAmount(d.amount)}
+                                  </TableCell>
+                                  <TableCell className="text-right font-mono text-xs font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
+                                    {formatMoney(d.money)}
+                                  </TableCell>
+                                  <TableCell className="text-xs text-muted-foreground tabular-nums">
+                                    {formatTime(d.complete_time)}
+                                  </TableCell>
+                                </TableRow>
+                              ))}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                )
+                return [main, detail]
+              })}
+            </TableBody>
+          </Table>
+
+          <PaginationBar
+            page={page}
+            totalPages={totalPages}
+            total={total}
+            onPageChange={setPage}
+            loading={loading}
+          />
+        </>
+      )}
     </div>
   )
 }

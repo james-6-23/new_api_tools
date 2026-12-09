@@ -139,10 +139,13 @@ func resolveTrendsRange(p TopUpTrendsParams) (granularity string, startTs, endTs
 
 // GetTopUpTrends returns revenue trends with configurable granularity and date range
 func GetTopUpTrends(p TopUpTrendsParams) ([]TopUpTrendPoint, error) {
+	if _, _, err := util.ParseDateRange(p.StartDate, p.EndDate); err != nil {
+		return nil, err
+	}
 	granularity, startTs, endTs := resolveTrendsRange(p)
 
 	cm := cache.Get()
-	cacheKey := fmt.Sprintf("topup:trends:%s:%d:%d", granularity, startTs, endTs)
+	cacheKey := fmt.Sprintf("topup:trends:%s:%d:%d", granularity, startTs, endTs) + ":" + topUpWhitelistCacheTag()
 	var cached []TopUpTrendPoint
 	if found, _ := cm.GetJSON(cacheKey, &cached); found {
 		return cached, nil
@@ -183,10 +186,10 @@ func topUpTrendsDaily(startTs, endTs int64) ([]TopUpTrendPoint, error) {
 			COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0) as success_count,
 			COALESCE(SUM(CASE WHEN %s THEN money ELSE 0 END), 0) as success_money
 		FROM top_ups
-		WHERE create_time >= ? AND create_time <= ?
+		WHERE create_time >= ? AND create_time <= ?%s
 		GROUP BY %s
 		ORDER BY bucket ASC`,
-		dayGroupExpr, successStatusCondition(), successStatusCondition(), dayGroupExpr))
+		dayGroupExpr, successStatusCondition(), successStatusCondition(), topUpWhitelistSQL("user_id"), dayGroupExpr))
 
 	rows, err := db.QueryWithTimeout(15*time.Second, query, startTs, endTs)
 	if err != nil {
@@ -242,10 +245,10 @@ func topUpTrendsWeekly(startTs, endTs int64) ([]TopUpTrendPoint, error) {
 			COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0) as success_count,
 			COALESCE(SUM(CASE WHEN %s THEN money ELSE 0 END), 0) as success_money
 		FROM top_ups
-		WHERE create_time >= ? AND create_time <= ?
+		WHERE create_time >= ? AND create_time <= ?%s
 		GROUP BY %s
 		ORDER BY bucket ASC`,
-		weekGroupExpr, successStatusCondition(), successStatusCondition(), weekGroupExpr))
+		weekGroupExpr, successStatusCondition(), successStatusCondition(), topUpWhitelistSQL("user_id"), weekGroupExpr))
 
 	rows, err := db.QueryWithTimeout(15*time.Second, query, startTs, endTs)
 	if err != nil {
@@ -316,8 +319,8 @@ func topUpTrendsMonthly(startTs, endTs int64) ([]TopUpTrendPoint, error) {
 			COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0) as success_count,
 			COALESCE(SUM(CASE WHEN %s THEN money ELSE 0 END), 0) as success_money
 		FROM top_ups
-		WHERE create_time >= ? AND create_time <= ?`,
-		successStatusCondition(), successStatusCondition()))
+		WHERE create_time >= ? AND create_time <= ?%s`,
+		successStatusCondition(), successStatusCondition(), topUpWhitelistSQL("user_id")))
 
 	result := make([]TopUpTrendPoint, 0)
 	for !cursor.After(endTime) {
@@ -358,7 +361,7 @@ func topUpTrendsMonthly(startTs, endTs int64) ([]TopUpTrendPoint, error) {
 // GetTopUpFinancialSummary returns monthly financial summaries
 func GetTopUpFinancialSummary(months int) ([]TopUpFinancialSummary, error) {
 	cm := cache.Get()
-	cacheKey := fmt.Sprintf("topup:financial:%d", months)
+	cacheKey := fmt.Sprintf("topup:financial:%d", months) + ":" + topUpWhitelistCacheTag()
 	var cached []TopUpFinancialSummary
 	if found, _ := cm.GetJSON(cacheKey, &cached); found {
 		return cached, nil
@@ -385,8 +388,8 @@ func GetTopUpFinancialSummary(months int) ([]TopUpFinancialSummary, error) {
 				COALESCE(SUM(CASE WHEN %s THEN amount ELSE 0 END), 0) as success_amount,
 				COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0) as success_count
 			FROM top_ups
-			WHERE create_time >= ? AND create_time <= ?`,
-			successStatusCondition(), successStatusCondition(), successStatusCondition()))
+			WHERE create_time >= ? AND create_time <= ?%s`,
+			successStatusCondition(), successStatusCondition(), successStatusCondition(), topUpWhitelistSQL("user_id")))
 
 		row, err := db.QueryOneWithTimeout(10*time.Second, query, startTs, endTs)
 		if err != nil {
@@ -434,7 +437,7 @@ func GetTopUpFinancialSummary(months int) ([]TopUpFinancialSummary, error) {
 // GetTopUpTopUsers returns top users by recharge amount
 func GetTopUpTopUsers(limit int, days int) ([]TopUpTopUser, error) {
 	cm := cache.Get()
-	cacheKey := fmt.Sprintf("topup:topusers:%d:%d", limit, days)
+	cacheKey := fmt.Sprintf("topup:topusers:%d:%d", limit, days) + ":" + topUpWhitelistCacheTag()
 	var cached []TopUpTopUser
 	if found, _ := cm.GetJSON(cacheKey, &cached); found {
 		return cached, nil
@@ -456,10 +459,10 @@ func GetTopUpTopUsers(limit int, days int) ([]TopUpTopUser, error) {
 			COALESCE(SUM(t.amount), 0) as amount
 		FROM top_ups t
 		LEFT JOIN users u ON t.user_id = u.id
-		WHERE t.create_time >= ? AND %s
+		WHERE t.create_time >= ? AND %s%s
 		GROUP BY t.user_id, u.username
 		ORDER BY money DESC
-		LIMIT ?`, castExpr, successStatusCondition("t.status")))
+		LIMIT ?`, castExpr, successStatusCondition("t.status"), topUpWhitelistSQL("t.user_id")))
 
 	rows, err := db.QueryWithTimeout(15*time.Second, query, startTime, limit)
 	if err != nil {
@@ -484,7 +487,7 @@ func GetTopUpTopUsers(limit int, days int) ([]TopUpTopUser, error) {
 // GetPaymentMethodDistribution returns payment method breakdown
 func GetPaymentMethodDistribution(days int) ([]PaymentMethodDistribution, error) {
 	cm := cache.Get()
-	cacheKey := fmt.Sprintf("topup:payment_dist:%d", days)
+	cacheKey := fmt.Sprintf("topup:payment_dist:%d", days) + ":" + topUpWhitelistCacheTag()
 	var cached []PaymentMethodDistribution
 	if found, _ := cm.GetJSON(cacheKey, &cached); found {
 		return cached, nil
@@ -498,9 +501,9 @@ func GetPaymentMethodDistribution(days int) ([]PaymentMethodDistribution, error)
 			COUNT(*) as count,
 			COALESCE(SUM(money), 0) as money
 		FROM top_ups
-		WHERE create_time >= ? AND %s
+		WHERE create_time >= ? AND %s%s
 		GROUP BY payment_method
-		ORDER BY money DESC`, successStatusCondition()))
+		ORDER BY money DESC`, successStatusCondition(), topUpWhitelistSQL("user_id")))
 
 	rows, err := db.QueryWithTimeout(10*time.Second, query, startTime)
 	if err != nil {
@@ -559,7 +562,7 @@ func GetTopUpRealtimeStats() (*TopUpRealtimeStats, error) {
 
 	// 缓存键编入日历边界，跨日 / 跨周 / 跨月时自动失效，避免临界点展示昨天数据。
 	cm := cache.Get()
-	cacheKey := fmt.Sprintf("topup:realtime:%d:%d:%d", todayStart, weekStart, monthStart)
+	cacheKey := fmt.Sprintf("topup:realtime:%d:%d:%d", todayStart, weekStart, monthStart) + ":" + topUpWhitelistCacheTag()
 	var cached TopUpRealtimeStats
 	if found, _ := cm.GetJSON(cacheKey, &cached); found {
 		return &cached, nil
@@ -582,7 +585,7 @@ func GetTopUpRealtimeStats() (*TopUpRealtimeStats, error) {
 			COALESCE(SUM(CASE WHEN create_time >= ? AND create_time < ? AND %s THEN money ELSE 0 END), 0) as last_month_money,
 			COALESCE(SUM(CASE WHEN create_time >= ? AND create_time < ? AND %s THEN 1 ELSE 0 END), 0) as last_month_count
 		FROM top_ups
-		WHERE create_time >= ?`,
+		WHERE create_time >= ?`+topUpWhitelistSQL("user_id"),
 		successCond, successCond,
 		successCond, successCond,
 		successCond, successCond,
@@ -643,7 +646,7 @@ func GetTopUpRealtimeStats() (*TopUpRealtimeStats, error) {
 // GetTopUpHourlyHeatmap returns hourly heatmap data for the past N days
 func GetTopUpHourlyHeatmap(days int) ([]HourlyHeatmapPoint, error) {
 	cm := cache.Get()
-	cacheKey := fmt.Sprintf("topup:heatmap:%d", days)
+	cacheKey := fmt.Sprintf("topup:heatmap:%d", days) + ":" + topUpWhitelistCacheTag()
 	var cached []HourlyHeatmapPoint
 	if found, _ := cm.GetJSON(cacheKey, &cached); found {
 		return cached, nil
@@ -661,10 +664,10 @@ func GetTopUpHourlyHeatmap(days int) ([]HourlyHeatmapPoint, error) {
 			COUNT(*) as count,
 			COALESCE(SUM(money), 0) as money
 		FROM top_ups
-		WHERE create_time >= ? AND %s
+		WHERE create_time >= ? AND %s%s
 		GROUP BY %s, %s
 		ORDER BY day_of_week, hour`,
-		dowExpr, hourExpr, successStatusCondition(), dowExpr, hourExpr))
+		dowExpr, hourExpr, successStatusCondition(), topUpWhitelistSQL("user_id"), dowExpr, hourExpr))
 
 	rows, err := db.QueryWithTimeout(15*time.Second, query, startTime)
 	if err != nil {
@@ -761,7 +764,7 @@ func GetTopUpFunnel(days int) (*TopUpFunnelData, error) {
 	}
 
 	cm := cache.Get()
-	cacheKey := fmt.Sprintf("topup:funnel:%d", days)
+	cacheKey := fmt.Sprintf("topup:funnel:%d", days) + ":" + topUpWhitelistCacheTag()
 	var cached TopUpFunnelData
 	if found, _ := cm.GetJSON(cacheKey, &cached); found {
 		return &cached, nil
@@ -778,8 +781,8 @@ func GetTopUpFunnel(days int) (*TopUpFunnelData, error) {
 			COUNT(*) as count,
 			COALESCE(SUM(money), 0) as money
 		FROM top_ups
-		WHERE create_time >= ?
-		GROUP BY 1`, bucketSQL))
+		WHERE create_time >= ?%s
+		GROUP BY 1`, bucketSQL, topUpWhitelistSQL("user_id")))
 
 	statusRows, err := db.QueryWithTimeout(15*time.Second, statusQuery, startTime)
 	if err != nil {
@@ -814,9 +817,9 @@ func GetTopUpFunnel(days int) (*TopUpFunnelData, error) {
 			COUNT(*) as total_count,
 			COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0) as success_count
 		FROM top_ups
-		WHERE create_time >= ?
+		WHERE create_time >= ?%s
 		GROUP BY payment_method
-		ORDER BY total_count DESC`, successStatusCondition()))
+		ORDER BY total_count DESC`, successStatusCondition(), topUpWhitelistSQL("user_id")))
 
 	paymentRows, err := db.QueryWithTimeout(15*time.Second, paymentQuery, startTime)
 	if err != nil {
@@ -856,8 +859,8 @@ func GetTopUpFunnel(days int) (*TopUpFunnelData, error) {
 		WHERE create_time >= ?
 			AND %s
 			AND complete_time > 0
-			AND complete_time >= create_time`,
-		avgCastExpr, successStatusCondition()))
+			AND complete_time >= create_time%s`,
+		avgCastExpr, successStatusCondition(), topUpWhitelistSQL("user_id")))
 
 	avgRow, _ := db.QueryOneWithTimeout(10*time.Second, avgQuery, startTime)
 	avgSecs := float64(0)

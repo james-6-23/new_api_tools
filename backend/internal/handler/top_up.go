@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/new-api-tools/backend/internal/models"
 	"github.com/new-api-tools/backend/internal/service"
+	"github.com/new-api-tools/backend/internal/util"
 )
 
 // 每个调用方（按 user_sub / api_key / IP 退化）同一时刻只允许一个 CSV 导出在跑。
@@ -42,6 +43,7 @@ func RegisterTopUpRoutes(r *gin.RouterGroup) {
 		g.GET("/payment-methods", GetPaymentMethods)
 		g.GET("/payment-providers", GetPaymentProviders)
 		g.GET("/export", ExportTopUps)
+		g.GET("/:id/detail", GetTopUpDetail)
 		g.GET("/:id", GetTopUpRecord)
 	}
 }
@@ -81,6 +83,10 @@ func ListTopUps(c *gin.Context) {
 
 	result, err := service.ListTopUpRecords(params)
 	if err != nil {
+		if errors.Is(err, util.ErrInvalidDateFilter) {
+			c.JSON(http.StatusBadRequest, models.ErrorResp("INVALID_DATE_RANGE", err.Error(), ""))
+			return
+		}
 		c.JSON(http.StatusInternalServerError, models.ErrorResp("QUERY_ERROR", err.Error(), ""))
 		return
 	}
@@ -91,13 +97,28 @@ func ListTopUps(c *gin.Context) {
 	})
 }
 
-// GET /api/top-ups/statistics
+// GET /api/top-ups/statistics — 支持与列表相同的筛选参数（status 除外）
 func GetTopUpStatistics(c *gin.Context) {
-	startDate := c.Query("start_date")
-	endDate := c.Query("end_date")
+	params := service.ListTopUpParams{
+		PaymentMethod:   c.Query("payment_method"),
+		PaymentProvider: c.Query("payment_provider"),
+		TradeNo:         c.Query("trade_no"),
+		Username:        c.Query("username"),
+		StartDate:       c.Query("start_date"),
+		EndDate:         c.Query("end_date"),
+	}
+	if userIDStr := c.Query("user_id"); userIDStr != "" {
+		if uid, err := strconv.ParseInt(userIDStr, 10, 64); err == nil {
+			params.UserID = &uid
+		}
+	}
 
-	stats, err := service.GetTopUpStatistics(startDate, endDate)
+	stats, err := service.GetTopUpStatisticsFiltered(params)
 	if err != nil {
+		if errors.Is(err, util.ErrInvalidDateFilter) {
+			c.JSON(http.StatusBadRequest, models.ErrorResp("INVALID_DATE_RANGE", err.Error(), ""))
+			return
+		}
 		c.JSON(http.StatusInternalServerError, models.ErrorResp("QUERY_ERROR", err.Error(), ""))
 		return
 	}
@@ -123,6 +144,10 @@ func GetUserTopUpIncomeSummary(c *gin.Context) {
 
 	summary, err := service.GetUserQuotaIncomeSummary(uid, c.Query("start_date"), c.Query("end_date"))
 	if err != nil {
+		if errors.Is(err, util.ErrInvalidDateFilter) {
+			c.JSON(http.StatusBadRequest, models.ErrorResp("INVALID_DATE_RANGE", err.Error(), ""))
+			return
+		}
 		c.JSON(http.StatusInternalServerError, models.ErrorResp("QUERY_ERROR", err.Error(), ""))
 		return
 	}
@@ -181,6 +206,30 @@ func GetTopUpRecord(c *gin.Context) {
 	})
 }
 
+// GET /api/top-ups/:id/detail — 订单详情：用户快照 + 用户充值画像 + logs(type=1) 入账回调溯源
+func GetTopUpDetail(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, models.ErrorResp("INVALID_PARAMS", "Invalid ID", ""))
+		return
+	}
+
+	detail, err := service.GetTopUpDetail(id)
+	if err != nil {
+		if errors.Is(err, service.ErrTopUpNotFound) {
+			c.JSON(http.StatusNotFound, models.ErrorResp("NOT_FOUND", "Top up record not found", ""))
+			return
+		}
+		c.JSON(http.StatusInternalServerError, models.ErrorResp("QUERY_ERROR", err.Error(), ""))
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    detail,
+	})
+}
+
 // GET /api/top-ups/export — streams matching records as CSV. Filters mirror /api/top-ups.
 func ExportTopUps(c *gin.Context) {
 	// 并发互斥：同一个用户已有导出在跑就直接 429，不让长查询叠加。
@@ -212,6 +261,10 @@ func ExportTopUps(c *gin.Context) {
 
 	total, err := service.CountTopUps(params)
 	if err != nil {
+		if errors.Is(err, util.ErrInvalidDateFilter) {
+			c.JSON(http.StatusBadRequest, models.ErrorResp("INVALID_DATE_RANGE", err.Error(), ""))
+			return
+		}
 		c.JSON(http.StatusInternalServerError, models.ErrorResp("QUERY_ERROR", err.Error(), ""))
 		return
 	}

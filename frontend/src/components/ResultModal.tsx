@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useToast } from './Toast'
-import { CheckCircle, X, Copy, Download, ExternalLink } from 'lucide-react'
+import { CheckCircle2, X, Copy, Download, ExternalLink } from 'lucide-react'
 import { Button } from './ui/button'
 
 export interface GenerateResult {
@@ -76,64 +76,83 @@ export function ResultModal({ result, onClose }: ResultModalProps) {
     <div
       ref={modalRef}
       onClick={handleBackdropClick}
-      className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+      className="fixed inset-0 bg-black/50 backdrop-blur-[1.5px] flex items-center justify-center z-50 p-4"
     >
-      <div className="bg-card rounded-xl shadow-2xl max-w-2xl w-full max-h-[85vh] flex flex-col overflow-hidden">
-        {/* Header */}
-        <div className="bg-gradient-to-r from-green-500 to-emerald-600 px-6 py-4 flex-shrink-0">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="bg-white/20 rounded-full p-2">
-                <CheckCircle className="h-6 w-6 text-white" />
-              </div>
-              <div>
-                <h2 className="text-xl font-bold text-white">添加成功</h2>
-                <p className="text-green-100 text-sm">已生成 {result.count} 个兑换码</p>
-              </div>
+      <div className="bg-card border border-border rounded-xl shadow-2xl max-w-xl w-full max-h-[85vh] flex flex-col overflow-hidden">
+        {/* Clean Minimalist Header */}
+        <div className="px-5 py-4 border-b border-border flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-9 w-9 rounded-lg border border-emerald-500/20 bg-emerald-500/10 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
             </div>
-            <button onClick={onClose} className="text-white hover:bg-white/20 rounded-full p-2 transition-colors">
-              <X className="h-5 w-5" />
-            </button>
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-foreground">兑换码签发完成</h2>
+              <p className="text-xs text-muted-foreground tabular-nums truncate mt-0.5">
+                成功入库 {result.count.toLocaleString('zh-CN')} 个兑换码
+                {result.name ? ` · ${result.name}` : ''}
+              </p>
+            </div>
           </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={onClose}
+            className="h-8 w-8 text-muted-foreground hover:text-foreground shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </Button>
         </div>
 
-        {/* Main Copy Buttons */}
-        <div className="px-6 py-4 border-b bg-muted/50 space-y-2 flex-shrink-0">
-          <Button onClick={copyAllKeys} className="w-full" size="lg">
-            <Copy className="h-5 w-5 mr-2" />
+        {/* Action Strip */}
+        <div className="px-5 py-3 border-b border-border bg-muted/20 flex flex-col sm:flex-row gap-2 shrink-0">
+          <Button onClick={copyAllKeys} className="flex-1 gap-1.5" size="sm">
+            <Copy className="h-3.5 w-3.5" />
             复制全部兑换码
           </Button>
-          <Button onClick={copyAndGoToLinuxDo} variant="outline" className="w-full" size="lg">
-            <ExternalLink className="h-5 w-5 mr-2" />
-            复制兑换码并前往 LINUX DO 分发站
+          <Button
+            onClick={copyAndGoToLinuxDo}
+            variant="outline"
+            className="flex-1 gap-1.5"
+            size="sm"
+          >
+            <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
+            复制并前往 LINUX DO 分发站
           </Button>
         </div>
 
         {/* Keys List */}
-        <div className="px-6 py-4 flex-1 overflow-y-auto min-h-0">
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-sm font-medium">兑换码列表</span>
-            <Button variant="ghost" size="sm" onClick={downloadKeys}>
-              <Download className="h-4 w-4 mr-1" />
+        <div className="px-5 py-4 flex-1 overflow-y-auto min-h-0 custom-scrollbar">
+          <div className="flex items-center justify-between mb-2.5">
+            <span className="text-xs font-medium text-muted-foreground tabular-nums">
+              Key 明细 ({result.keys.length.toLocaleString('zh-CN')})
+            </span>
+            <Button variant="ghost" size="sm" onClick={downloadKeys} className="h-7 px-2 text-xs gap-1">
+              <Download className="h-3.5 w-3.5" />
               下载 TXT
             </Button>
           </div>
 
-          <div className="space-y-2">
+          <div className="rounded-lg border border-border bg-muted/20 divide-y divide-border/60">
             {result.keys.map((key, index) => (
               <div
                 key={index}
-                className="flex items-center justify-between bg-muted hover:bg-muted/80 rounded-lg px-4 py-2.5 group transition-colors"
+                className="flex items-center justify-between px-3.5 py-2 hover:bg-muted/50 group transition-colors"
               >
-                <div className="flex items-center gap-3">
-                  <span className="text-xs text-muted-foreground w-6">{index + 1}.</span>
-                  <code className="text-sm font-mono select-all">{key}</code>
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="text-[11px] font-mono text-muted-foreground tabular-nums w-6 shrink-0">
+                    {String(index + 1).padStart(2, '0')}
+                  </span>
+                  <code className="text-xs font-mono text-foreground select-all truncate">
+                    {key}
+                  </code>
                 </div>
                 <button
+                  type="button"
                   onClick={() => copyToClipboard(key, '兑换码')}
-                  className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-primary p-1.5 rounded transition-all"
+                  className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-foreground p-1 rounded hover:bg-accent transition-all shrink-0"
+                  title="复制单个兑换码"
                 >
-                  <Copy className="h-4 w-4" />
+                  <Copy className="h-3.5 w-3.5" />
                 </button>
               </div>
             ))}
@@ -141,9 +160,11 @@ export function ResultModal({ result, onClose }: ResultModalProps) {
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 bg-muted/50 border-t flex justify-between items-center flex-shrink-0">
-          <p className="text-sm text-muted-foreground">提示：兑换码已自动保存到历史记录</p>
-          <Button variant="secondary" onClick={onClose}>关闭</Button>
+        <div className="px-5 py-3 bg-muted/20 border-t border-border flex justify-between items-center shrink-0">
+          <p className="text-xs text-muted-foreground">已自动备份至浏览器本地生成记录</p>
+          <Button variant="outline" size="sm" onClick={onClose}>
+            关闭
+          </Button>
         </div>
       </div>
     </div>

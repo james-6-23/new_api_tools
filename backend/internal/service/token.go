@@ -172,6 +172,16 @@ func (s *TokenService) ListTokens(params TokenListParams) (map[string]interface{
 	}
 
 	// Fetch page
+	caps := DetectSchemaCapabilities(s.db, s.logDB)
+	autoGroupsExpr := "'' as auto_groups"
+	if caps.TokensAutoGroups {
+		autoGroupsExpr = "COALESCE(t.auto_groups, '') as auto_groups"
+	}
+	allowQuotaQueryExpr := "false as allow_user_quota_query"
+	if caps.TokensAllowQuotaRead {
+		allowQuotaQueryExpr = "COALESCE(t.allow_user_quota_query, false) as allow_user_quota_query"
+	}
+
 	offset := (params.Page - 1) * params.PageSize
 	selectQuery := s.db.RebindQuery(fmt.Sprintf(`
 		SELECT t.id, t.%s as token_key, t.name, t.user_id,
@@ -180,6 +190,8 @@ func (s *TokenService) ListTokens(params TokenListParams) (map[string]interface{
 			COALESCE(t.model_limits, '') as models,
 			COALESCE(t.allow_ips, '') as subnet,
 			t.%s as token_group,
+			%s,
+			%s,
 			COALESCE(t.created_time, 0) as created_time,
 			COALESCE(t.expired_time, 0) as expired_time
 		FROM tokens t
@@ -187,7 +199,7 @@ func (s *TokenService) ListTokens(params TokenListParams) (map[string]interface{
 		WHERE %s
 		ORDER BY t.id DESC
 		LIMIT ? OFFSET ?`,
-		keyCol, groupCol, whereClause))
+		keyCol, groupCol, autoGroupsExpr, allowQuotaQueryExpr, whereClause))
 
 	queryArgs := append(args, params.PageSize, offset)
 	rows, err := s.db.Query(selectQuery, queryArgs...)
@@ -245,10 +257,12 @@ func (s *TokenService) ListTokens(params TokenListParams) (map[string]interface{
 			"unlimited_quota": row["unlimited_quota"],
 			"models":          row["models"],
 			"subnet":          row["subnet"],
-			"group":           row["token_group"],
-			"created_time":    row["created_time"],
-			"accessed_time":   lastUsedByToken[tokenID],
-			"expired_time":    row["expired_time"],
+			"group":                  row["token_group"],
+			"auto_groups":            row["auto_groups"],
+			"allow_user_quota_query": row["allow_user_quota_query"],
+			"created_time":           row["created_time"],
+			"accessed_time":          lastUsedByToken[tokenID],
+			"expired_time":           row["expired_time"],
 		})
 	}
 

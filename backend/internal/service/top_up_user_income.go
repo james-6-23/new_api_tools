@@ -44,6 +44,10 @@ func GetUserQuotaIncomeSummary(userID int64, startDate, endDate string) (*UserQu
 	if userID <= 0 {
 		return nil, fmt.Errorf("user_id is required")
 	}
+	startTs, endTs, err := util.ParseDateRange(startDate, endDate)
+	if err != nil {
+		return nil, err
+	}
 
 	db := database.Get()
 	out := &UserQuotaIncomeSummary{UserID: userID}
@@ -62,19 +66,15 @@ func GetUserQuotaIncomeSummary(userID int64, startDate, endDate string) (*UserQu
 	paidArgs := []interface{}{userID}
 	argIdx := 2
 
-	if startDate != "" {
-		if ts, err := util.ParseDateToTimestampPublic(startDate, false); err == nil {
-			paidWhere = append(paidWhere, fmt.Sprintf("create_time >= %s", db.Placeholder(argIdx)))
-			paidArgs = append(paidArgs, ts)
-			argIdx++
-		}
+	if startTs != nil {
+		paidWhere = append(paidWhere, fmt.Sprintf("create_time >= %s", db.Placeholder(argIdx)))
+		paidArgs = append(paidArgs, *startTs)
+		argIdx++
 	}
-	if endDate != "" {
-		if ts, err := util.ParseDateToTimestampPublic(endDate, true); err == nil {
-			paidWhere = append(paidWhere, fmt.Sprintf("create_time <= %s", db.Placeholder(argIdx)))
-			paidArgs = append(paidArgs, ts)
-			argIdx++
-		}
+	if endTs != nil {
+		paidWhere = append(paidWhere, fmt.Sprintf("create_time <= %s", db.Placeholder(argIdx)))
+		paidArgs = append(paidArgs, *endTs)
+		argIdx++
 	}
 
 	type paidAgg struct {
@@ -102,19 +102,15 @@ func GetUserQuotaIncomeSummary(userID int64, startDate, endDate string) (*UserQu
 	unsuccessArgs := []interface{}{userID}
 	argIdx = 2
 
-	if startDate != "" {
-		if ts, err := util.ParseDateToTimestampPublic(startDate, false); err == nil {
-			unsuccessWhere = append(unsuccessWhere, fmt.Sprintf("create_time >= %s", db.Placeholder(argIdx)))
-			unsuccessArgs = append(unsuccessArgs, ts)
-			argIdx++
-		}
+	if startTs != nil {
+		unsuccessWhere = append(unsuccessWhere, fmt.Sprintf("create_time >= %s", db.Placeholder(argIdx)))
+		unsuccessArgs = append(unsuccessArgs, *startTs)
+		argIdx++
 	}
-	if endDate != "" {
-		if ts, err := util.ParseDateToTimestampPublic(endDate, true); err == nil {
-			unsuccessWhere = append(unsuccessWhere, fmt.Sprintf("create_time <= %s", db.Placeholder(argIdx)))
-			unsuccessArgs = append(unsuccessArgs, ts)
-			argIdx++
-		}
+	if endTs != nil {
+		unsuccessWhere = append(unsuccessWhere, fmt.Sprintf("create_time <= %s", db.Placeholder(argIdx)))
+		unsuccessArgs = append(unsuccessArgs, *endTs)
+		argIdx++
 	}
 
 	type unsuccessAgg struct {
@@ -141,19 +137,15 @@ func GetUserQuotaIncomeSummary(userID int64, startDate, endDate string) (*UserQu
 	redArgs := []interface{}{userID}
 	argIdx = 2
 
-	if startDate != "" {
-		if ts, err := util.ParseDateToTimestampPublic(startDate, false); err == nil {
-			redWhere = append(redWhere, fmt.Sprintf("redeemed_time >= %s", db.Placeholder(argIdx)))
-			redArgs = append(redArgs, ts)
-			argIdx++
-		}
+	if startTs != nil {
+		redWhere = append(redWhere, fmt.Sprintf("redeemed_time >= %s", db.Placeholder(argIdx)))
+		redArgs = append(redArgs, *startTs)
+		argIdx++
 	}
-	if endDate != "" {
-		if ts, err := util.ParseDateToTimestampPublic(endDate, true); err == nil {
-			redWhere = append(redWhere, fmt.Sprintf("redeemed_time <= %s", db.Placeholder(argIdx)))
-			redArgs = append(redArgs, ts)
-			argIdx++
-		}
+	if endTs != nil {
+		redWhere = append(redWhere, fmt.Sprintf("redeemed_time <= %s", db.Placeholder(argIdx)))
+		redArgs = append(redArgs, *endTs)
+		argIdx++
 	}
 
 	type redAgg struct {
@@ -180,6 +172,10 @@ func GetUserQuotaIncomeSummary(userID int64, startDate, endDate string) (*UserQu
 func exportUserIncomeCSV(ctx context.Context, w io.Writer, params ListTopUpParams) error {
 	if params.UserID == nil || *params.UserID <= 0 {
 		return fmt.Errorf("user_id is required for user income export")
+	}
+	startTs, endTs, err := util.ParseDateRange(params.StartDate, params.EndDate)
+	if err != nil {
+		return err
 	}
 	userID := *params.UserID
 	db := database.Get()
@@ -308,19 +304,15 @@ func exportUserIncomeCSV(ctx context.Context, w io.Writer, params ListTopUpParam
 		}
 		redArgs := []interface{}{userID}
 		argIdx := 2
-		if params.StartDate != "" {
-			if ts, err := util.ParseDateToTimestampPublic(params.StartDate, false); err == nil {
-				redWhere = append(redWhere, fmt.Sprintf("r.redeemed_time >= %s", db.Placeholder(argIdx)))
-				redArgs = append(redArgs, ts)
-				argIdx++
-			}
+		if startTs != nil {
+			redWhere = append(redWhere, fmt.Sprintf("r.redeemed_time >= %s", db.Placeholder(argIdx)))
+			redArgs = append(redArgs, *startTs)
+			argIdx++
 		}
-		if params.EndDate != "" {
-			if ts, err := util.ParseDateToTimestampPublic(params.EndDate, true); err == nil {
-				redWhere = append(redWhere, fmt.Sprintf("r.redeemed_time <= %s", db.Placeholder(argIdx)))
-				redArgs = append(redArgs, ts)
-				argIdx++
-			}
+		if endTs != nil {
+			redWhere = append(redWhere, fmt.Sprintf("r.redeemed_time <= %s", db.Placeholder(argIdx)))
+			redArgs = append(redArgs, *endTs)
+			argIdx++
 		}
 		// 剩余额度上限
 		limitPh := db.Placeholder(argIdx)

@@ -176,6 +176,34 @@ func (s *DashboardService) GetUsageStatistics(period string, noCache bool) (map[
 		}
 	}
 
+	// Enrich with Prompt Cache tokens from quota_data when NewAPI v1.0+ columns exist
+	caps := DetectSchemaCapabilities(s.db, s.logDB)
+	result["cache_supported"] = caps.QuotaCacheTokens
+	if caps.QuotaCacheTokens {
+		cacheRow, cErr := s.db.QueryOneWithTimeout(
+			10*time.Second,
+			s.db.RebindQuery(`
+				SELECT COALESCE(SUM(cache_read_tokens), 0) as cache_read_tokens,
+					COALESCE(SUM(cache_creation_tokens), 0) as cache_creation_tokens
+				FROM quota_data
+				WHERE created_at >= ? AND created_at <= ?`),
+			startTime, endTime,
+		)
+		if cErr == nil && cacheRow != nil {
+			cacheRead := toInt64(cacheRow["cache_read_tokens"])
+			cacheCreate := toInt64(cacheRow["cache_creation_tokens"])
+			promptTok := toInt64(result["total_prompt_tokens"])
+			hitRate := 0.0
+			denom := promptTok + cacheRead
+			if denom > 0 && cacheRead > 0 {
+				hitRate = math.Round((float64(cacheRead)/float64(denom))*1000) / 10
+			}
+			result["cache_read_tokens"] = cacheRead
+			result["cache_creation_tokens"] = cacheCreate
+			result["cache_hit_rate"] = hitRate
+		}
+	}
+
 	cm.Set(cacheKey, result, 3*time.Minute)
 	return result, nil
 }

@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/new-api-tools/backend/internal/models"
 	"github.com/new-api-tools/backend/internal/service"
+	"github.com/new-api-tools/backend/internal/util"
 )
 
 // RegisterTopUpAnalyticsRoutes registers /api/top-ups/analytics endpoints
@@ -42,6 +44,10 @@ func GetTopUpTrends(c *gin.Context) {
 
 	data, err := service.GetTopUpTrends(params)
 	if err != nil {
+		if errors.Is(err, util.ErrInvalidDateFilter) {
+			c.JSON(http.StatusBadRequest, models.ErrorResp("INVALID_DATE_RANGE", err.Error(), ""))
+			return
+		}
 		c.JSON(http.StatusInternalServerError, models.ErrorResp("QUERY_ERROR", err.Error(), ""))
 		return
 	}

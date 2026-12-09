@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/new-api-tools/backend/internal/models"
 	"github.com/new-api-tools/backend/internal/service"
+	"github.com/new-api-tools/backend/internal/util"
 )
 
 // RegisterRedemptionRoutes registers /api/redemptions endpoints
@@ -80,6 +82,10 @@ func ListRedemptionCodes(c *gin.Context) {
 
 	result, err := service.ListCodes(params)
 	if err != nil {
+		if errors.Is(err, util.ErrInvalidDateFilter) {
+			c.JSON(http.StatusBadRequest, models.ErrorResp("INVALID_DATE_RANGE", err.Error(), ""))
+			return
+		}
 		c.JSON(http.StatusInternalServerError, models.ErrorResp("QUERY_ERROR", err.Error(), ""))
 		return
 	}
@@ -97,6 +103,10 @@ func GetRedemptionStatistics(c *gin.Context) {
 
 	stats, err := service.GetRedemptionStatistics(startDate, endDate)
 	if err != nil {
+		if errors.Is(err, util.ErrInvalidDateFilter) {
+			c.JSON(http.StatusBadRequest, models.ErrorResp("INVALID_DATE_RANGE", err.Error(), ""))
+			return
+		}
 		c.JSON(http.StatusInternalServerError, models.ErrorResp("QUERY_ERROR", err.Error(), ""))
 		return
 	}

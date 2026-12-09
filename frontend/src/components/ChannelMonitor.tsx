@@ -1,12 +1,34 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useToast } from './Toast'
 import { useAuth } from '../contexts/AuthContext'
-import { Server, Loader2, RefreshCw, AlertTriangle, CheckCircle2, XCircle, Wallet, Activity } from 'lucide-react'
-import { Card, CardContent, CardHeader, CardTitle } from './ui/card'
+import {
+  Server,
+  RefreshCw,
+  AlertTriangle,
+  CheckCircle2,
+  XCircle,
+  Wallet,
+  Activity,
+  Search,
+  Box,
+  X,
+} from 'lucide-react'
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card'
 import { Button } from './ui/button'
 import { Badge } from './ui/badge'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table'
+import { Input } from './ui/input'
 import { Select } from './ui/select'
+import { Skeleton, TableSkeleton } from './ui/skeleton'
+import { PageHeader, FilterToolbar, EmptyState } from './ui/page-shell'
+import { ThemedEChart, ChartThemeTokens } from './ui/echart-box'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from './ui/table'
 import { StatCard } from './StatCard'
 import { cn } from '../lib/utils'
 
@@ -68,14 +90,25 @@ interface SinglePointModel {
   group: string
 }
 
-const CATEGORY_LABELS: Record<string, { label: string; color: string }> = {
-  rate_limit: { label: '限流 429', color: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/40 dark:text-yellow-400' },
-  auth: { label: '认证失败', color: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-400' },
-  timeout: { label: '超时', color: 'bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-400' },
-  upstream: { label: '上游 5xx', color: 'bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-400' },
-  quota: { label: '额度不足', color: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-400' },
-  other: { label: '其他', color: 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400' },
+type ChannelSortKey = 'default' | 'requests_desc' | 'err_rate_desc' | 'balance_asc'
+
+const CATEGORY_LABELS: Record<
+  string,
+  { label: string; variant: 'warning' | 'destructive' | 'secondary' | 'outline' }
+> = {
+  rate_limit: { label: '限流 429', variant: 'warning' },
+  auth: { label: '认证失败', variant: 'destructive' },
+  timeout: { label: '请求超时', variant: 'warning' },
+  upstream: { label: '上游 5xx', variant: 'destructive' },
+  quota: { label: '额度不足', variant: 'outline' },
+  other: { label: '其他异常', variant: 'secondary' },
 }
+
+const WINDOW_OPTIONS = [
+  { hours: 24, label: '24h', fullLabel: '近 24 小时' },
+  { hours: 72, label: '3天', fullLabel: '近 3 天' },
+  { hours: 168, label: '7天', fullLabel: '近 7 天' },
+] as const
 
 export function ChannelMonitor() {
   const { showToast } = useToast()
@@ -90,11 +123,20 @@ export function ChannelMonitor() {
   const [refreshing, setRefreshing] = useState(false)
   const [hours, setHours] = useState(24)
 
+  // Client-side filters for Channel table & Error samples
+  const [channelSearch, setChannelSearch] = useState('')
+  const [channelStatusFilter, setChannelStatusFilter] = useState<'all' | 'active' | 'disabled'>('all')
+  const [channelSort, setChannelSort] = useState<ChannelSortKey>('default')
+  const [errorCategoryFilter, setErrorCategoryFilter] = useState<string>('all')
+
   const apiUrl = import.meta.env.VITE_API_URL || ''
-  const getAuthHeaders = useCallback(() => ({
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${token}`,
-  }), [token])
+  const getAuthHeaders = useCallback(
+    () => ({
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    }),
+    [token]
+  )
 
   const fetchAll = useCallback(async () => {
     try {
@@ -105,7 +147,13 @@ export function ChannelMonitor() {
         fetch(`${apiUrl}/api/channels/error-analysis?hours=${hours}`, { headers: getAuthHeaders() }),
         fetch(`${apiUrl}/api/channels/ability-matrix`, { headers: getAuthHeaders() }),
       ])
-      const [ch, ls, mh, ea, am] = await Promise.all([chRes.json(), lsRes.json(), mhRes.json(), eaRes.json(), amRes.json()])
+      const [ch, ls, mh, ea, am] = await Promise.all([
+        chRes.json(),
+        lsRes.json(),
+        mhRes.json(),
+        eaRes.json(),
+        amRes.json(),
+      ])
       if (ch.success) setChannels(ch.data || [])
       if (ls.success) {
         const m = new Map<number, ChannelLogStat>()
@@ -124,14 +172,25 @@ export function ChannelMonitor() {
     }
   }, [apiUrl, getAuthHeaders, hours, showToast])
 
-  useEffect(() => { setLoading(true); fetchAll() }, [fetchAll])
+  useEffect(() => {
+    setLoading(true)
+    fetchAll()
+  }, [fetchAll])
 
-  const handleRefresh = () => { setRefreshing(true); fetchAll() }
+  const handleRefresh = () => {
+    setRefreshing(true)
+    fetchAll()
+  }
 
-  const formatQuota = (q: number) => `$${(q / 500000).toFixed(2)}`
+  const formatQuota = (q: number) => `$${((Number(q) || 0) / 500000).toFixed(2)}`
   const formatTs = (ts: number) => {
     if (!ts || ts <= 0) return '-'
-    return new Date(ts * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+    return new Date(ts * 1000).toLocaleString('zh-CN', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
   }
 
   const statusBadge = (s: number) => {
@@ -142,71 +201,267 @@ export function ChannelMonitor() {
   }
 
   const totals = useMemo(() => {
-    const active = channels.filter(c => c.status === 1).length
+    const active = channels.filter((c) => c.status === 1).length
     const balance = channels.reduce((s, c) => s + (Number(c.balance) || 0), 0)
-    let reqs = 0, errs = 0
-    logStats.forEach(s => { reqs += Number(s.total) || 0; errs += Number(s.errors) || 0 })
-    return { active, balance, reqs, errs, errRate: reqs > 0 ? (errs / reqs) * 100 : 0 }
+    let reqs = 0
+    let errs = 0
+    logStats.forEach((s) => {
+      reqs += Number(s.total) || 0
+      errs += Number(s.errors) || 0
+    })
+    return {
+      active,
+      disabled: Math.max(0, channels.length - active),
+      balance,
+      reqs,
+      errs,
+      errRate: reqs > 0 ? (errs / reqs) * 100 : 0,
+    }
   }, [channels, logStats])
 
-  const errRateOf = (id: number) => {
-    const s = logStats.get(id)
-    if (!s || !s.total) return null
-    return (Number(s.errors) / Number(s.total)) * 100
-  }
+  const errRateOf = useCallback(
+    (id: number) => {
+      const s = logStats.get(id)
+      if (!s || !s.total) return null
+      return (Number(s.errors) / Number(s.total)) * 100
+    },
+    [logStats]
+  )
 
-  if (loading) {
+  const filteredChannels = useMemo(() => {
+    const q = channelSearch.trim().toLowerCase()
+    const list = channels.filter((c) => {
+      if (channelStatusFilter === 'active' && c.status !== 1) return false
+      if (channelStatusFilter === 'disabled' && c.status === 1) return false
+      if (!q) return true
+      return (
+        c.name.toLowerCase().includes(q) ||
+        String(c.id).includes(q) ||
+        (c.group || '').toLowerCase().includes(q) ||
+        (c.tag || '').toLowerCase().includes(q)
+      )
+    })
+
+    if (channelSort !== 'default') {
+      list.sort((a, b) => {
+        if (channelSort === 'requests_desc') {
+          const ra = Number(logStats.get(a.id)?.total || 0)
+          const rb = Number(logStats.get(b.id)?.total || 0)
+          return rb - ra
+        }
+        if (channelSort === 'err_rate_desc') {
+          const ea = errRateOf(a.id) ?? -1
+          const eb = errRateOf(b.id) ?? -1
+          return eb - ea
+        }
+        if (channelSort === 'balance_asc') {
+          return Number(a.balance || 0) - Number(b.balance || 0)
+        }
+        return 0
+      })
+    }
+    return list
+  }, [channels, channelSearch, channelStatusFilter, channelSort, logStats, errRateOf])
+
+  const sortedErrorCategories = useMemo(() => {
+    if (!errorAnalysis?.categories) return []
+    return Object.entries(errorAnalysis.categories).sort((a, b) => b[1] - a[1])
+  }, [errorAnalysis])
+
+  const filteredErrorSamples = useMemo(() => {
+    if (!errorAnalysis?.samples) return []
+    const base =
+      errorCategoryFilter === 'all'
+        ? errorAnalysis.samples
+        : errorAnalysis.samples.filter((s) => s.category === errorCategoryFilter)
+    return base.slice(0, 50)
+  }, [errorAnalysis, errorCategoryFilter])
+
+  const buildErrorChartOption = useCallback(
+    (tokens: ChartThemeTokens) => {
+      const items = [...sortedErrorCategories].reverse()
+      const labels = items.map(
+        ([cat]) => (CATEGORY_LABELS[cat] || CATEGORY_LABELS.other).label
+      )
+      const values = items.map(([cat, count]) => ({
+        value: count,
+        itemStyle: {
+          color:
+            cat === 'auth' || cat === 'upstream'
+              ? tokens.rose
+              : cat === 'rate_limit' || cat === 'timeout'
+                ? tokens.amber
+                : tokens.primary,
+          borderRadius: [0, 4, 4, 0],
+        },
+      }))
+
+      return {
+        tooltip: {
+          trigger: 'axis',
+          axisPointer: { type: 'shadow' },
+          backgroundColor: tokens.tooltipBg,
+          borderColor: tokens.tooltipBorder,
+          textStyle: { color: tokens.tooltipText, fontSize: 12 },
+        },
+        grid: { left: 8, right: 20, top: 8, bottom: 8, containLabel: true },
+        xAxis: {
+          type: 'value',
+          minInterval: 1,
+          axisLabel: { color: tokens.axisText, fontSize: 11 },
+          splitLine: { lineStyle: { color: tokens.splitLine } },
+        },
+        yAxis: {
+          type: 'category',
+          data: labels,
+          axisLabel: { color: tokens.axisText, fontSize: 11 },
+          axisLine: { lineStyle: { color: tokens.splitLine } },
+          axisTick: { show: false },
+        },
+        series: [
+          {
+            name: '样本数',
+            type: 'bar',
+            barMaxWidth: 18,
+            data: values,
+          },
+        ],
+      }
+    },
+    [sortedErrorCategories]
+  )
+
+  const currentWindowLabel =
+    WINDOW_OPTIONS.find((w) => w.hours === hours)?.fullLabel || `近 ${hours} 小时`
+
+  if (loading && channels.length === 0) {
     return (
-      <div className="flex justify-center items-center py-32">
-        <Loader2 className="h-10 w-10 animate-spin text-primary" />
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <div className="space-y-2">
+            <Skeleton className="h-6 w-36" />
+            <Skeleton className="h-4 w-72" />
+          </div>
+          <div className="flex items-center gap-2">
+            <Skeleton className="h-8 w-32" />
+            <Skeleton className="h-8 w-20" />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <Skeleton key={i} className="h-24" />
+          ))}
+        </div>
+        <TableSkeleton rows={7} columns={8} />
+        <TableSkeleton rows={5} columns={6} />
       </div>
     )
   }
 
+  const hasChannelFilters = Boolean(
+    channelSearch || channelStatusFilter !== 'all' || channelSort !== 'default'
+  )
+
   return (
-    <div className="space-y-6 animate-in fade-in duration-500">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h2 className="text-3xl font-bold tracking-tight">渠道监控</h2>
-          <p className="text-muted-foreground mt-1">渠道余额、性能与错误率一览（只读，不含渠道密钥）</p>
-        </div>
-        <div className="flex items-center gap-3">
-          <Select value={String(hours)} onChange={(e) => setHours(Number(e.target.value))} className="h-9 w-28">
-            <option value="24">近 24 小时</option>
-            <option value="72">近 3 天</option>
-            <option value="168">近 7 天</option>
-          </Select>
-          <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing} className="h-9">
-            <RefreshCw className={cn('h-4 w-4 mr-2', refreshing && 'animate-spin')} />
-            刷新
-          </Button>
-        </div>
+    <div className="space-y-6">
+      {/* ── Page Header ── */}
+      <PageHeader
+        title="渠道监控"
+        description="上游渠道余额、测速延迟、模型健康度与异常样本只读巡检（不读取渠道密钥）"
+        actions={
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex items-center rounded-md border border-border bg-muted/50 p-0.5 h-8">
+              {WINDOW_OPTIONS.map((opt) => (
+                <button
+                  key={opt.hours}
+                  type="button"
+                  onClick={() => setHours(opt.hours)}
+                  className={cn(
+                    'px-2.5 h-7 text-xs font-medium rounded transition-colors',
+                    hours === opt.hours
+                      ? 'bg-card text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleRefresh}
+              disabled={refreshing}
+              className="h-8 gap-1.5 text-xs"
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
+              刷新
+            </Button>
+          </div>
+        }
+      />
+
+      {/* ── KPI Bento Row ── */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <StatCard
+          title="渠道总数"
+          value={channels.length}
+          subValue={totals.disabled > 0 ? `${totals.disabled} 个已禁用` : '全部在线'}
+          icon={Server}
+          onClick={() => setChannelStatusFilter('all')}
+        />
+        <StatCard
+          title="启用渠道"
+          value={totals.active}
+          subValue={`${currentWindowLabel}请求 ${totals.reqs.toLocaleString('zh-CN')}`}
+          icon={CheckCircle2}
+          color={channels.length > 0 && totals.active === 0 ? 'red' : 'emerald'}
+          onClick={() =>
+            setChannelStatusFilter((prev) => (prev === 'active' ? 'all' : 'active'))
+          }
+        />
+        <StatCard
+          title="账户余额合计"
+          value={`$${totals.balance.toFixed(2)}`}
+          subValue="已上报余额渠道汇总"
+          icon={Wallet}
+        />
+        <StatCard
+          title="窗口错误率"
+          value={`${totals.errRate.toFixed(2)}%`}
+          subValue={`异常 ${totals.errs.toLocaleString('zh-CN')} / 总计 ${totals.reqs.toLocaleString('zh-CN')}`}
+          icon={Activity}
+          color={totals.errRate > 5 ? 'red' : totals.errRate > 1 ? 'amber' : 'emerald'}
+        />
       </div>
 
-      {/* Stat Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard title="渠道总数" value={`${channels.length}`} icon={Server} color="blue" className="border-l-4 border-l-blue-500" />
-        <StatCard title="启用渠道" value={`${totals.active}`} icon={CheckCircle2} color="green" className="border-l-4 border-l-green-500" />
-        <StatCard title="余额合计" value={`$${totals.balance.toFixed(2)}`} icon={Wallet} color="yellow" className="border-l-4 border-l-yellow-500" />
-        <StatCard title={`窗口错误率`} value={`${totals.errRate.toFixed(2)}%`} icon={Activity} color={totals.errRate > 5 ? 'red' : 'green'} className={cn('border-l-4', totals.errRate > 5 ? 'border-l-red-500' : 'border-l-green-500')} />
-      </div>
-
-      {/* 单点模型预警 */}
+      {/* ── Single-Point Risk Callout ── */}
       {singlePoint.length > 0 && (
-        <Card className="border-yellow-300/60 dark:border-yellow-800/60">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base font-medium flex items-center gap-2 text-yellow-700 dark:text-yellow-400">
-              <AlertTriangle className="w-4 h-4" />
-              单点风险模型（仅一个启用渠道支撑）
-            </CardTitle>
+        <Card className="border-amber-500/30 bg-amber-500/5">
+          <CardHeader className="pb-2.5 flex-row items-center justify-between space-y-0">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <CardTitle className="text-sm font-semibold text-foreground">
+                单点故障风险模型
+              </CardTitle>
+              <Badge variant="warning" className="text-[11px] font-normal tabular-nums">
+                {singlePoint.length} 个模型仅单渠道支撑
+              </Badge>
+            </div>
           </CardHeader>
-          <CardContent>
-            <div className="flex flex-wrap gap-2">
+          <CardContent className="pt-0">
+            <div className="flex flex-wrap gap-1.5">
               {singlePoint.map((m) => (
-                <span key={`${m.group}-${m.model}`} className="inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded-md bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-200 dark:border-yellow-800" title={`分组 ${m.group} · 渠道 ${m.channel_name || m.channel_id}`}>
-                  <code className="font-mono">{m.model}</code>
-                  <span className="text-muted-foreground">→ {m.channel_name || `#${m.channel_id}`}</span>
+                <span
+                  key={`${m.group}-${m.model}`}
+                  className="inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded-md border border-amber-500/20 bg-card"
+                  title={`分组: ${m.group} · 支撑渠道: ${m.channel_name || `#${m.channel_id}`}`}
+                >
+                  <code className="font-mono text-foreground">{m.model}</code>
+                  <span className="text-muted-foreground">
+                    → {m.channel_name || `#${m.channel_id}`}
+                  </span>
                 </span>
               ))}
             </div>
@@ -214,191 +469,502 @@ export function ChannelMonitor() {
         </Card>
       )}
 
-      {/* 渠道表 */}
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base font-medium">渠道列表</CardTitle>
-        </CardHeader>
-        <CardContent className="p-0">
-          {channels.length === 0 ? (
-            <div className="py-16 text-center text-muted-foreground">
-              <Server className="h-8 w-8 mx-auto mb-3 opacity-40" />
-              <p>暂无渠道：请先在 NewAPI 管理台添加渠道</p>
+      {/* ── Channels Table Section ── */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-foreground">渠道实例列表</h2>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              包含优先级、权重、余额测速及 {currentWindowLabel} 调用错误率统计
+            </p>
+          </div>
+        </div>
+
+        <FilterToolbar
+          rightSlot={
+            <div className="flex items-center gap-2">
+              {hasChannelFilters && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setChannelSearch('')
+                    setChannelStatusFilter('all')
+                    setChannelSort('default')
+                  }}
+                  className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5 mr-1" />
+                  重置
+                </Button>
+              )}
+              <span className="text-xs text-muted-foreground tabular-nums">
+                显示 <strong className="font-medium text-foreground">{filteredChannels.length}</strong> /{' '}
+                {channels.length}
+              </span>
             </div>
-          ) : (
-            <div className="overflow-x-auto border-t">
-              <Table>
-                <TableHeader className="bg-muted/50">
-                  <TableRow>
-                    <TableHead className="w-[50px]">ID</TableHead>
-                    <TableHead>名称</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead>分组</TableHead>
-                    <TableHead>优先级/权重</TableHead>
-                    <TableHead>余额</TableHead>
-                    <TableHead>测速</TableHead>
-                    <TableHead>已用额度</TableHead>
-                    <TableHead>模型数</TableHead>
-                    <TableHead>窗口请求</TableHead>
-                    <TableHead>错误率</TableHead>
-                    <TableHead>平均耗时</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {channels.map((c) => {
-                    const stat = logStats.get(c.id)
-                    const er = errRateOf(c.id)
-                    return (
-                      <TableRow key={c.id} className="hover:bg-muted/50">
-                        <TableCell className="font-mono text-xs text-muted-foreground">{c.id}</TableCell>
-                        <TableCell className="font-medium text-sm max-w-[160px] truncate" title={c.name}>
+          }
+        >
+          <div className="relative w-full sm:w-56">
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              type="text"
+              value={channelSearch}
+              onChange={(e) => setChannelSearch(e.target.value)}
+              placeholder="搜索名称 / ID / 分组 / 标签..."
+              className="h-8 pl-8 text-xs"
+            />
+          </div>
+
+          <Select
+            value={channelStatusFilter}
+            onChange={(e) =>
+              setChannelStatusFilter(e.target.value as 'all' | 'active' | 'disabled')
+            }
+            className="h-8 w-32 text-xs"
+          >
+            <option value="all">全部状态</option>
+            <option value="active">仅启用</option>
+            <option value="disabled">已禁用</option>
+          </Select>
+
+          <Select
+            value={channelSort}
+            onChange={(e) => setChannelSort(e.target.value as ChannelSortKey)}
+            className="h-8 w-40 text-xs"
+          >
+            <option value="default">默认排序</option>
+            <option value="requests_desc">窗口请求量 (高→低)</option>
+            <option value="err_rate_desc">窗口错误率 (高→低)</option>
+            <option value="balance_asc">账户余额 (低→高)</option>
+          </Select>
+        </FilterToolbar>
+
+        {channels.length === 0 ? (
+          <EmptyState
+            icon={Server}
+            title="暂无上游渠道"
+            description="请先在 NewAPI 管理台配置并添加上游模型渠道"
+          />
+        ) : filteredChannels.length === 0 ? (
+          <EmptyState
+            icon={Server}
+            title="没有符合筛选条件的渠道"
+            description="请尝试清除搜索关键字或状态过滤条件"
+            action={
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setChannelSearch('')
+                  setChannelStatusFilter('all')
+                }}
+              >
+                清除筛选
+              </Button>
+            }
+          />
+        ) : (
+          <Table className="min-w-[1000px]">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-[56px]">ID</TableHead>
+                <TableHead>名称</TableHead>
+                <TableHead>状态</TableHead>
+                <TableHead>分组</TableHead>
+                <TableHead className="text-right">优先级 / 权重</TableHead>
+                <TableHead className="text-right">余额</TableHead>
+                <TableHead className="text-right">测速延迟</TableHead>
+                <TableHead className="text-right">累计已用</TableHead>
+                <TableHead className="text-right">模型数</TableHead>
+                <TableHead className="text-right">窗口请求</TableHead>
+                <TableHead className="text-right">错误率</TableHead>
+                <TableHead className="text-right">平均耗时</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filteredChannels.map((c) => {
+                const stat = logStats.get(c.id)
+                const er = errRateOf(c.id)
+                const bal = Number(c.balance) || 0
+
+                return (
+                  <TableRow key={c.id}>
+                    <TableCell className="font-mono text-xs text-muted-foreground tabular-nums">
+                      #{c.id}
+                    </TableCell>
+                    <TableCell className="max-w-[190px]" title={c.name}>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-medium text-xs sm:text-sm text-foreground truncate">
                           {c.name}
-                          {c.tag && <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded-full bg-primary/10 text-primary">{c.tag}</span>}
-                        </TableCell>
-                        <TableCell>{statusBadge(c.status)}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground max-w-[100px] truncate" title={c.group}>{c.group || 'default'}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground font-mono">{c.priority} / {c.weight}</TableCell>
-                        <TableCell>
-                          <div className="flex flex-col text-xs">
-                            <span className={cn('font-medium', Number(c.balance) <= 0 ? 'text-muted-foreground' : Number(c.balance) < 5 ? 'text-red-600' : 'text-green-600')}>
-                              ${Number(c.balance).toFixed(2)}
-                            </span>
-                            <span className="text-muted-foreground">{formatTs(c.balance_updated_time)}</span>
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
-                          {c.response_time > 0 ? `${(c.response_time / 1000).toFixed(1)}s` : '-'}
-                          <span className="block">{formatTs(c.test_time)}</span>
-                        </TableCell>
-                        <TableCell className="text-xs">{formatQuota(c.used_quota)}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{c.model_count}</TableCell>
-                        <TableCell className="text-xs font-mono">{stat ? Number(stat.total).toLocaleString() : '-'}</TableCell>
-                        <TableCell>
-                          {er === null ? <span className="text-xs text-muted-foreground">-</span> : (
-                            <span className={cn('text-xs font-medium', er > 5 ? 'text-red-600' : er > 1 ? 'text-yellow-600' : 'text-green-600')}>
-                              {er.toFixed(1)}%
-                            </span>
+                        </span>
+                        {c.tag && (
+                          <Badge
+                            variant="secondary"
+                            className="text-[10px] px-1.5 py-0 font-normal shrink-0"
+                          >
+                            {c.tag}
+                          </Badge>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell>{statusBadge(c.status)}</TableCell>
+                    <TableCell
+                      className="text-xs font-mono text-muted-foreground max-w-[110px] truncate"
+                      title={c.group}
+                    >
+                      {c.group || 'default'}
+                    </TableCell>
+                    <TableCell className="text-right text-xs text-muted-foreground font-mono tabular-nums">
+                      {c.priority} / {c.weight}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="flex flex-col items-end text-xs tabular-nums">
+                        <span
+                          className={cn(
+                            'font-mono font-medium',
+                            bal <= 0
+                              ? 'text-muted-foreground'
+                              : bal < 5
+                                ? 'text-red-600 dark:text-red-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
                           )}
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {stat?.avg_use_time != null ? `${Number(stat.avg_use_time).toFixed(1)}s` : '-'}
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* 模型健康 */}
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base font-medium">模型健康（窗口期内）</CardTitle>
-        </CardHeader>
-        <CardContent className="p-0">
-          {modelHealth.length === 0 ? (
-            <div className="py-12 text-center text-muted-foreground text-sm">窗口期内暂无调用日志</div>
-          ) : (
-            <div className="overflow-x-auto border-t">
-              <Table>
-                <TableHeader className="bg-muted/50">
-                  <TableRow>
-                    <TableHead>模型</TableHead>
-                    <TableHead>请求数</TableHead>
-                    <TableHead>错误率</TableHead>
-                    <TableHead>空回复率</TableHead>
-                    <TableHead>平均/最大耗时</TableHead>
-                    <TableHead className="min-w-[180px]">耗时分布 (&lt;3s / 3-10s / 10-30s / &gt;30s)</TableHead>
+                        >
+                          ${bal.toFixed(2)}
+                        </span>
+                        {c.balance_updated_time > 0 && (
+                          <span className="text-[10px] text-muted-foreground">
+                            {formatTs(c.balance_updated_time)}
+                          </span>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right whitespace-nowrap">
+                      <div className="flex flex-col items-end text-xs tabular-nums">
+                        <span
+                          className={cn(
+                            'font-mono',
+                            c.response_time > 5000
+                              ? 'text-amber-600 dark:text-amber-400 font-medium'
+                              : 'text-foreground'
+                          )}
+                        >
+                          {c.response_time > 0
+                            ? `${(c.response_time / 1000).toFixed(2)}s`
+                            : '-'}
+                        </span>
+                        {c.test_time > 0 && (
+                          <span className="text-[10px] text-muted-foreground">
+                            {formatTs(c.test_time)}
+                          </span>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right text-xs font-mono tabular-nums">
+                      {formatQuota(c.used_quota)}
+                    </TableCell>
+                    <TableCell className="text-right text-xs font-mono tabular-nums text-muted-foreground">
+                      {c.model_count}
+                    </TableCell>
+                    <TableCell className="text-right text-xs font-mono tabular-nums">
+                      {stat ? Number(stat.total).toLocaleString('zh-CN') : '-'}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {er === null ? (
+                        <span className="text-xs text-muted-foreground">-</span>
+                      ) : (
+                        <span
+                          className={cn(
+                            'text-xs font-mono font-semibold',
+                            er > 5
+                              ? 'text-red-600 dark:text-red-400'
+                              : er > 1
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                          )}
+                        >
+                          {er.toFixed(1)}%
+                        </span>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right text-xs font-mono tabular-nums text-muted-foreground">
+                      {stat?.avg_use_time != null
+                        ? `${Number(stat.avg_use_time).toFixed(1)}s`
+                        : '-'}
+                    </TableCell>
                   </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {modelHealth.map((m) => {
-                    const total = Number(m.total) || 0
-                    const er = total > 0 ? (Number(m.errors) / total) * 100 : 0
-                    const success = total - Number(m.errors)
-                    const emptyRate = success > 0 ? (Number(m.empty_count) / success) * 100 : 0
-                    const buckets = [Number(m.bucket_fast), Number(m.bucket_mid), Number(m.bucket_slow), Number(m.bucket_very_slow)]
-                    const bucketSum = buckets.reduce((a, b) => a + b, 0) || 1
-                    const colors = ['bg-green-500', 'bg-yellow-500', 'bg-orange-500', 'bg-red-500']
-                    return (
-                      <TableRow key={m.model_name} className="hover:bg-muted/50">
-                        <TableCell className="font-mono text-xs max-w-[200px] truncate" title={m.model_name}>{m.model_name}</TableCell>
-                        <TableCell className="text-xs font-mono">{total.toLocaleString()}</TableCell>
-                        <TableCell>
-                          <span className={cn('text-xs font-medium', er > 5 ? 'text-red-600' : er > 1 ? 'text-yellow-600' : 'text-green-600')}>{er.toFixed(1)}%</span>
-                        </TableCell>
-                        <TableCell>
-                          <span className={cn('text-xs', emptyRate > 10 ? 'text-red-600 font-medium' : 'text-muted-foreground')}>{emptyRate.toFixed(1)}%</span>
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
-                          {m.avg_use_time != null ? `${Number(m.avg_use_time).toFixed(1)}s` : '-'} / {m.max_use_time != null ? `${Number(m.max_use_time)}s` : '-'}
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex h-3 w-full max-w-[220px] rounded-full overflow-hidden bg-muted" title={`<3s: ${buckets[0]} · 3-10s: ${buckets[1]} · 10-30s: ${buckets[2]} · >30s: ${buckets[3]}`}>
-                            {buckets.map((b, i) => (
-                              b > 0 ? <div key={i} className={colors[i]} style={{ width: `${(b / bucketSum) * 100}%` }} /> : null
-                            ))}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+                )
+              })}
+            </TableBody>
+          </Table>
+        )}
+      </div>
 
-      {/* 错误分析 */}
+      {/* ── Model Health & Latency Distribution ── */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base font-medium flex items-center gap-2">
-            <XCircle className="w-4 h-4 text-red-500" />
-            错误分析（最近 {errorAnalysis?.sampled || 0} 条错误样本）
-          </CardTitle>
+        <CardHeader className="pb-3 flex-col sm:flex-row sm:items-center justify-between gap-2 space-y-0">
+          <div>
+            <CardTitle className="text-sm font-semibold">
+              模型健康与响应耗时分布（{currentWindowLabel}）
+            </CardTitle>
+            <CardDescription className="mt-1">
+              聚合统计各模型错误率、空回复率与分段耗时占比
+            </CardDescription>
+          </div>
+          <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              &lt;3s
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-amber-500" />
+              3-10s
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-orange-500" />
+              10-30s
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-red-500" />
+              &gt;30s
+            </span>
+          </div>
         </CardHeader>
-        <CardContent>
-          {!errorAnalysis || errorAnalysis.sampled === 0 ? (
-            <div className="py-8 text-center text-muted-foreground text-sm">窗口期内没有错误日志 🎉</div>
+        <CardContent className="pt-0">
+          {modelHealth.length === 0 ? (
+            <EmptyState
+              icon={Box}
+              title="窗口期内暂无模型调用日志"
+              description="产生模型调用后将在此自动呈现耗时分桶与错误率"
+              className="py-10"
+            />
           ) : (
-            <div className="space-y-4">
-              <div className="flex flex-wrap gap-2">
-                {Object.entries(errorAnalysis.categories).sort((a, b) => b[1] - a[1]).map(([cat, count]) => {
-                  const meta = CATEGORY_LABELS[cat] || CATEGORY_LABELS.other
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>模型名称</TableHead>
+                  <TableHead className="text-right">请求数</TableHead>
+                  <TableHead className="text-right">错误率</TableHead>
+                  <TableHead className="text-right">空回复率</TableHead>
+                  <TableHead className="text-right">平均 / 最大耗时</TableHead>
+                  <TableHead className="min-w-[200px]">分段耗时分布</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {modelHealth.map((m) => {
+                  const total = Number(m.total) || 0
+                  const er = total > 0 ? (Number(m.errors) / total) * 100 : 0
+                  const success = total - Number(m.errors)
+                  const emptyRate =
+                    success > 0 ? (Number(m.empty_count) / success) * 100 : 0
+                  const buckets = [
+                    Number(m.bucket_fast) || 0,
+                    Number(m.bucket_mid) || 0,
+                    Number(m.bucket_slow) || 0,
+                    Number(m.bucket_very_slow) || 0,
+                  ]
+                  const bucketSum = buckets.reduce((a, b) => a + b, 0) || 1
+                  const colors = [
+                    'bg-emerald-500',
+                    'bg-amber-500',
+                    'bg-orange-500',
+                    'bg-red-500',
+                  ]
+
                   return (
-                    <span key={cat} className={cn('inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-medium', meta.color)}>
-                      {meta.label} × {count}
-                    </span>
+                    <TableRow key={m.model_name}>
+                      <TableCell
+                        className="font-mono text-xs font-medium max-w-[220px] truncate"
+                        title={m.model_name}
+                      >
+                        {m.model_name}
+                      </TableCell>
+                      <TableCell className="text-right text-xs font-mono tabular-nums">
+                        {total.toLocaleString('zh-CN')}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        <span
+                          className={cn(
+                            'text-xs font-mono font-semibold',
+                            er > 5
+                              ? 'text-red-600 dark:text-red-400'
+                              : er > 1
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                          )}
+                        >
+                          {er.toFixed(1)}%
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        <span
+                          className={cn(
+                            'text-xs font-mono',
+                            emptyRate > 10
+                              ? 'text-red-600 dark:text-red-400 font-semibold'
+                              : emptyRate > 3
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-muted-foreground'
+                          )}
+                        >
+                          {emptyRate.toFixed(1)}%
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-right text-xs font-mono tabular-nums text-muted-foreground whitespace-nowrap">
+                        {m.avg_use_time != null
+                          ? `${Number(m.avg_use_time).toFixed(1)}s`
+                          : '-'}{' '}
+                        /{' '}
+                        {m.max_use_time != null ? `${Number(m.max_use_time)}s` : '-'}
+                      </TableCell>
+                      <TableCell>
+                        <div
+                          className="flex h-2 w-full max-w-[220px] rounded-full overflow-hidden bg-muted gap-[1px]"
+                          title={`<3s: ${buckets[0]} · 3-10s: ${buckets[1]} · 10-30s: ${buckets[2]} · >30s: ${buckets[3]}`}
+                        >
+                          {buckets.map((b, i) =>
+                            b > 0 ? (
+                              <div
+                                key={i}
+                                className={colors[i]}
+                                style={{ width: `${(b / bucketSum) * 100}%` }}
+                              />
+                            ) : null
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
                   )
                 })}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* ── Error Sample Analysis ── */}
+      <Card>
+        <CardHeader className="pb-3 flex-col sm:flex-row sm:items-center justify-between gap-2 space-y-0">
+          <div>
+            <CardTitle className="text-sm font-semibold flex items-center gap-2">
+              <XCircle className="w-4 h-4 text-red-600 dark:text-red-400" />
+              异常样本诊断
+              {errorAnalysis && errorAnalysis.sampled > 0 && (
+                <Badge variant="secondary" className="text-[11px] font-normal tabular-nums">
+                  采样 {errorAnalysis.sampled} 条
+                </Badge>
+              )}
+            </CardTitle>
+            <CardDescription className="mt-1">
+              自动归类上游错误原因，定位限流、鉴权失败与 5xx 故障渠道
+            </CardDescription>
+          </div>
+
+          {sortedErrorCategories.length > 0 && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setErrorCategoryFilter('all')}
+                className={cn(
+                  'px-2 py-1 text-xs rounded-md border transition-colors tabular-nums',
+                  errorCategoryFilter === 'all'
+                    ? 'bg-foreground text-background border-foreground font-medium'
+                    : 'bg-card text-muted-foreground border-border hover:text-foreground'
+                )}
+              >
+                全部 ({errorAnalysis?.sampled || 0})
+              </button>
+              {sortedErrorCategories.map(([cat, count]) => {
+                const meta = CATEGORY_LABELS[cat] || CATEGORY_LABELS.other
+                const active = errorCategoryFilter === cat
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() =>
+                      setErrorCategoryFilter((prev) => (prev === cat ? 'all' : cat))
+                    }
+                    className={cn(
+                      'px-2 py-1 text-xs rounded-md border transition-colors tabular-nums',
+                      active
+                        ? 'bg-foreground text-background border-foreground font-medium'
+                        : 'bg-card text-muted-foreground border-border hover:text-foreground'
+                    )}
+                  >
+                    {meta.label} · {count}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </CardHeader>
+
+        <CardContent className="pt-0">
+          {!errorAnalysis || errorAnalysis.sampled === 0 ? (
+            <EmptyState
+              icon={CheckCircle2}
+              title="窗口期内无错误日志"
+              description={`${currentWindowLabel}内所有渠道调用均未捕获到错误样本`}
+              className="py-10"
+            />
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              <div className="lg:col-span-4 rounded-lg border border-border bg-muted/20 p-3">
+                <div className="text-xs font-medium text-muted-foreground mb-1">
+                  错误类别分布
+                </div>
+                <ThemedEChart
+                  buildOption={buildErrorChartOption}
+                  height={Math.max(160, sortedErrorCategories.length * 34 + 30)}
+                />
               </div>
-              <div className="overflow-x-auto rounded-md border">
+
+              <div className="lg:col-span-8">
                 <Table>
-                  <TableHeader className="bg-muted/50">
+                  <TableHeader>
                     <TableRow>
-                      <TableHead className="w-[110px]">时间</TableHead>
-                      <TableHead>类别</TableHead>
+                      <TableHead className="w-[115px]">时间</TableHead>
+                      <TableHead className="w-[96px]">类别</TableHead>
                       <TableHead>模型</TableHead>
-                      <TableHead>渠道</TableHead>
+                      <TableHead className="w-[72px]">渠道</TableHead>
                       <TableHead>用户</TableHead>
-                      <TableHead>内容</TableHead>
+                      <TableHead>错误详情</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {errorAnalysis.samples.slice(0, 50).map((s, i) => {
+                    {filteredErrorSamples.map((s, i) => {
                       const meta = CATEGORY_LABELS[s.category] || CATEGORY_LABELS.other
                       return (
-                        <TableRow key={i} className="hover:bg-muted/50">
-                          <TableCell className="text-xs text-muted-foreground whitespace-nowrap">{formatTs(s.created_at)}</TableCell>
-                          <TableCell><span className={cn('text-[11px] px-1.5 py-0.5 rounded-full', meta.color)}>{meta.label}</span></TableCell>
-                          <TableCell className="font-mono text-xs max-w-[140px] truncate" title={s.model_name}>{s.model_name || '-'}</TableCell>
-                          <TableCell className="text-xs text-muted-foreground">#{s.channel_id}</TableCell>
-                          <TableCell className="text-xs">{s.username || '-'}</TableCell>
-                          <TableCell className="text-xs text-muted-foreground max-w-[320px] truncate" title={s.content}>{s.content}</TableCell>
+                        <TableRow key={i}>
+                          <TableCell className="text-xs text-muted-foreground whitespace-nowrap tabular-nums">
+                            {formatTs(s.created_at)}
+                          </TableCell>
+                          <TableCell>
+                            <Badge
+                              variant={meta.variant}
+                              className="text-[10px] px-1.5 py-0"
+                            >
+                              {meta.label}
+                            </Badge>
+                          </TableCell>
+                          <TableCell
+                            className="font-mono text-xs max-w-[140px] truncate"
+                            title={s.model_name}
+                          >
+                            {s.model_name || '-'}
+                          </TableCell>
+                          <TableCell className="text-xs font-mono text-muted-foreground tabular-nums">
+                            #{s.channel_id}
+                          </TableCell>
+                          <TableCell className="text-xs truncate max-w-[100px]">
+                            {s.username || '-'}
+                          </TableCell>
+                          <TableCell
+                            className="text-xs font-mono text-muted-foreground max-w-[300px] truncate"
+                            title={s.content}
+                          >
+                            {s.content}
+                          </TableCell>
                         </TableRow>
                       )
                     })}

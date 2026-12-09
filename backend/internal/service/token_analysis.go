@@ -16,6 +16,16 @@ func (s *TokenService) GetTokenAnalysis(tokenID int64, windowSeconds int64, endT
 	startTime := now - windowSeconds
 
 	// ===== 令牌档案（tokens + 所属用户） =====
+	caps := DetectSchemaCapabilities(s.db, s.logDB)
+	autoGroupsExpr := "'' as auto_groups"
+	if caps.TokensAutoGroups {
+		autoGroupsExpr = "COALESCE(t.auto_groups, '') as auto_groups"
+	}
+	allowQuotaQueryExpr := "false as allow_user_quota_query"
+	if caps.TokensAllowQuotaRead {
+		allowQuotaQueryExpr = "COALESCE(t.allow_user_quota_query, false) as allow_user_quota_query"
+	}
+
 	keyCol := s.keyCol()
 	groupCol := s.groupCol()
 	tokenRow, err := s.db.QueryOne(s.db.RebindQuery(fmt.Sprintf(`
@@ -26,11 +36,13 @@ func (s *TokenService) GetTokenAnalysis(tokenID int64, windowSeconds int64, endT
 			COALESCE(t.allow_ips, '') as allow_ips,
 			COALESCE(t.model_limits, '') as model_limits,
 			t.%s as token_group,
+			%s,
+			%s,
 			COALESCE(t.created_time, 0) as created_time,
 			COALESCE(t.expired_time, 0) as expired_time
 		FROM tokens t
 		LEFT JOIN users u ON t.user_id = u.id
-		WHERE t.id = ? AND t.deleted_at IS NULL`, keyCol, groupCol)), tokenID)
+		WHERE t.id = ? AND t.deleted_at IS NULL`, keyCol, groupCol, autoGroupsExpr, allowQuotaQueryExpr)), tokenID)
 	if err != nil {
 		return nil, err
 	}
@@ -51,9 +63,11 @@ func (s *TokenService) GetTokenAnalysis(tokenID int64, windowSeconds int64, endT
 		"unlimited_quota": tokenRow["unlimited_quota"],
 		"allow_ips":       tokenRow["allow_ips"],
 		"model_limits":    tokenRow["model_limits"],
-		"group":           tokenRow["token_group"],
-		"created_time":    tokenRow["created_time"],
-		"expired_time":    tokenRow["expired_time"],
+		"group":                  tokenRow["token_group"],
+		"auto_groups":            tokenRow["auto_groups"],
+		"allow_user_quota_query": tokenRow["allow_user_quota_query"],
+		"created_time":           tokenRow["created_time"],
+		"expired_time":           tokenRow["expired_time"],
 	}
 
 	// ===== 窗口统计 =====
@@ -235,17 +249,22 @@ func (s *TokenService) GetTokenAnalysis(tokenID int64, windowSeconds int64, endT
 	}
 
 	// ===== 最近调用 =====
-	recentLogs, _ := s.logDB.Query(s.logDB.RebindQuery(`
+	upstreamReqExpr := "'' as upstream_request_id"
+	if caps.LogsUpstreamReqID {
+		upstreamReqExpr = "COALESCE(upstream_request_id, '') as upstream_request_id"
+	}
+	recentLogs, _ := s.logDB.Query(s.logDB.RebindQuery(fmt.Sprintf(`
 		SELECT id, created_at, type, COALESCE(model_name,'') as model_name,
 			COALESCE(quota, 0) as quota,
 			COALESCE(prompt_tokens, 0) as prompt_tokens,
 			COALESCE(completion_tokens, 0) as completion_tokens,
 			COALESCE(use_time, 0) as use_time,
-			COALESCE(ip, '') as ip
+			COALESCE(ip, '') as ip,
+			%s
 		FROM logs
 		WHERE token_id = ? AND created_at >= ? AND created_at <= ? AND type IN (2, 5)
 		ORDER BY id DESC
-		LIMIT 30`), tokenID, startTime, now)
+		LIMIT 30`, upstreamReqExpr)), tokenID, startTime, now)
 	if recentLogs == nil {
 		recentLogs = []map[string]interface{}{}
 	}

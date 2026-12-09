@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useToast } from './Toast'
-import { CheckCircle, Copy, Download } from 'lucide-react'
+import { CheckCircle2, Copy, Download } from 'lucide-react'
 import { Button } from './ui/button'
 
 export interface GenerateResult {
@@ -61,64 +61,73 @@ export function GeneratorResult({ result, onReset }: GeneratorResultProps) {
   const hasMoreKeys = result.keys.length > 10
 
   return (
-    <div className="space-y-6">
-      {/* 成功提示 */}
-      <div className="bg-green-50 dark:bg-green-950 border border-green-200 dark:border-green-800 rounded-lg p-4 flex items-start">
-        <CheckCircle className="w-5 h-5 text-green-500 mt-0.5 mr-3 flex-shrink-0" />
+    <div className="space-y-4">
+      <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-4 py-3 flex items-start gap-3">
+        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
         <div>
-          <h3 className="text-sm font-medium text-green-800 dark:text-green-200">添加成功</h3>
-          <p className="mt-1 text-sm text-green-700 dark:text-green-300">
-            成功添加 {result.count} 个兑换码到数据库
+          <h3 className="text-xs font-semibold text-foreground">签发成功</h3>
+          <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+            已将 {result.count.toLocaleString('zh-CN')} 个兑换码写入数据库
           </p>
         </div>
       </div>
 
-      {/* 兑换码列表 */}
-      <div>
-        <div className="flex items-center justify-between mb-2">
-          <label className="block text-sm font-medium">兑换码列表 ({result.count} 个)</label>
-          <div className="flex space-x-3">
-            <button onClick={copyKeys} className="text-sm text-primary hover:text-primary/80 flex items-center">
-              <Copy className="w-4 h-4 mr-1" />
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-medium text-foreground tabular-nums">
+            兑换码清单 ({result.count.toLocaleString('zh-CN')} 个)
+          </span>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={copyKeys} className="h-7 px-2.5 text-xs gap-1.5">
+              <Copy className="w-3.5 h-3.5" />
               复制全部
-            </button>
-            <button onClick={downloadKeys} className="text-sm text-primary hover:text-primary/80 flex items-center">
-              <Download className="w-4 h-4 mr-1" />
-              下载
-            </button>
+            </Button>
+            <Button variant="outline" size="sm" onClick={downloadKeys} className="h-7 px-2.5 text-xs gap-1.5">
+              <Download className="w-3.5 h-3.5" />
+              下载 TXT
+            </Button>
           </div>
         </div>
-        <div className="bg-muted border rounded-lg p-4 max-h-64 overflow-y-auto">
-          <div className="space-y-1">
-            {displayedKeys.map((key, index) => (
-              <div key={index} className="flex items-center justify-between py-1 px-2 hover:bg-background rounded group">
-                <code className="text-sm font-mono">{key}</code>
-                <button
-                  onClick={() => copyToClipboard(key, '兑换码')}
-                  className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-foreground transition-opacity"
-                  title="复制"
-                >
-                  <Copy className="w-4 h-4" />
-                </button>
+
+        <div className="rounded-lg border border-border bg-muted/30 divide-y divide-border/60 max-h-64 overflow-y-auto custom-scrollbar">
+          {displayedKeys.map((key, index) => (
+            <div
+              key={index}
+              className="flex items-center justify-between py-2 px-3 hover:bg-muted/60 group transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="text-[11px] font-mono text-muted-foreground tabular-nums w-5">
+                  {String(index + 1).padStart(2, '0')}
+                </span>
+                <code className="text-xs font-mono text-foreground truncate select-all">{key}</code>
               </div>
-            ))}
-          </div>
-          {hasMoreKeys && !showAllKeys && (
-            <button onClick={() => setShowAllKeys(true)} className="mt-3 text-sm text-primary hover:text-primary/80">
-              显示全部 {result.keys.length} 个兑换码
-            </button>
-          )}
-          {hasMoreKeys && showAllKeys && (
-            <button onClick={() => setShowAllKeys(false)} className="mt-3 text-sm text-primary hover:text-primary/80">
-              收起
-            </button>
-          )}
+              <button
+                type="button"
+                onClick={() => copyToClipboard(key, '兑换码')}
+                className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-opacity"
+                title="复制"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
         </div>
+
+        {hasMoreKeys && (
+          <button
+            type="button"
+            onClick={() => setShowAllKeys((v) => !v)}
+            className="text-xs font-medium text-muted-foreground hover:text-foreground transition-colors tabular-nums"
+          >
+            {showAllKeys ? '收起列表' : `展开全部 ${result.keys.length.toLocaleString('zh-CN')} 个兑换码`}
+          </button>
+        )}
       </div>
 
-      {/* 操作按钮 */}
-      <div className="flex justify-end pt-4 border-t">
-        <Button variant="secondary" onClick={onReset}>继续添加</Button>
+      <div className="flex justify-end pt-3 border-t border-border">
+        <Button variant="outline" size="sm" onClick={onReset}>
+          继续签发
+        </Button>
       </div>
     </div>
   )

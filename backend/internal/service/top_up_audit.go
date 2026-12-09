@@ -56,11 +56,19 @@ type TopUpAuditSummary struct {
 	InvalidAmount          int64 `json:"invalid_amount"`
 	EmptyTradeNo           int64 `json:"empty_trade_no"`
 	UnknownStatus          int64 `json:"unknown_status"`
+	// RetriedPending 列表内「已重新支付成功」的超时待支付订单数
+	RetriedPending int64 `json:"retried_pending"`
+	// HighSeverity 列表内高优先级异常数
+	HighSeverity int64 `json:"high_severity"`
 }
 
 type TopUpAnomalyRecord struct {
 	TopUpRecord
 	AgeHours float64 `json:"age_hours"`
+	// RetriedSuccess 超时待支付订单创建后 1 小时内，同用户又有成功充值 → 多为放弃重拍，低优先级
+	RetriedSuccess bool `json:"retried_success"`
+	// Severity high | medium | low
+	Severity string `json:"severity"`
 }
 
 type TopUpAnomalies struct {
@@ -96,7 +104,7 @@ func GetTopUpPayerCohorts(days int) (*TopUpPayerCohorts, error) {
 	days = normalizeTopUpDays(days, 30, 365)
 
 	cm := cache.Get()
-	cacheKey := fmt.Sprintf("topup:payer_cohorts:%d", days)
+	cacheKey := fmt.Sprintf("topup:payer_cohorts:%d", days) + ":" + topUpWhitelistCacheTag()
 	var cached TopUpPayerCohorts
 	if found, _ := cm.GetJSON(cacheKey, &cached); found {
 		return &cached, nil
@@ -123,13 +131,13 @@ func GetTopUpPayerCohorts(days int) (*TopUpPayerCohorts, error) {
 			FROM top_ups t
 			WHERE t.create_time >= ?
 				AND (%s) = 'success'
-				AND t.user_id > 0
+				AND t.user_id > 0%s
 			GROUP BY t.user_id
 		) w
 		LEFT JOIN top_ups all_t ON all_t.user_id = w.user_id AND (%s) = 'success'
 		%s
 		GROUP BY w.user_id, w.window_count, w.window_money`,
-		userCreatedSelect, topUpStatusBucketSQL("t.status"), topUpStatusBucketSQL("all_t.status"), userJoin))
+		userCreatedSelect, topUpStatusBucketSQL("t.status"), topUpWhitelistSQL("t.user_id"), topUpStatusBucketSQL("all_t.status"), userJoin))
 
 	rows, err := db.QueryWithTimeout(15*time.Second, query, startTime)
 	if err != nil {
@@ -285,7 +293,7 @@ func GetTopUpProviderHealth(days int) ([]TopUpProviderHealth, error) {
 	days = normalizeTopUpDays(days, 30, 365)
 
 	cm := cache.Get()
-	cacheKey := fmt.Sprintf("topup:provider_health:%d", days)
+	cacheKey := fmt.Sprintf("topup:provider_health:%d", days) + ":" + topUpWhitelistCacheTag()
 	var cached []TopUpProviderHealth
 	if found, _ := cm.GetJSON(cacheKey, &cached); found {
 		return cached, nil
@@ -302,7 +310,7 @@ func GetTopUpProviderHealth(days int) ([]TopUpProviderHealth, error) {
 			COALESCE(create_time, 0) as create_time,
 			COALESCE(complete_time, 0) as complete_time
 		FROM top_ups
-		WHERE create_time >= ?`, paymentProviderExpr))
+		WHERE create_time >= ?%s`, paymentProviderExpr, topUpWhitelistSQL("user_id")))
 
 	rows, err := db.QueryWithTimeout(15*time.Second, query, startTime)
 	if err != nil {
@@ -396,7 +404,7 @@ func GetTopUpAnomalies(days int, pendingHours int, limit int) (*TopUpAnomalies, 
 	}
 
 	cm := cache.Get()
-	cacheKey := fmt.Sprintf("topup:anomalies:%d:%d:%d", days, pendingHours, limit)
+	cacheKey := fmt.Sprintf("topup:anomalies:%d:%d:%d", days, pendingHours, limit) + ":" + topUpWhitelistCacheTag()
 	var cached TopUpAnomalies
 	if found, _ := cm.GetJSON(cacheKey, &cached); found {
 		return &cached, nil
@@ -421,7 +429,7 @@ func GetTopUpAnomalies(days int, pendingHours int, limit int) (*TopUpAnomalies, 
 			COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0) as empty_trade_no,
 			COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0) as unknown_status
 		FROM top_ups t
-		WHERE t.create_time >= ?`,
+		WHERE t.create_time >= ?%s`,
 		filters.any,
 		filters.overduePending,
 		filters.pending30m,
@@ -431,7 +439,8 @@ func GetTopUpAnomalies(days int, pendingHours int, limit int) (*TopUpAnomalies, 
 		filters.invalidMoney,
 		filters.invalidAmount,
 		filters.emptyTradeNo,
-		filters.unknownStatus))
+		filters.unknownStatus,
+		topUpWhitelistSQL("t.user_id")))
 
 	summaryRow, err := db.QueryOneWithTimeout(10*time.Second, summaryQuery, startTime)
 	if err != nil {
@@ -455,9 +464,9 @@ func GetTopUpAnomalies(days int, pendingHours int, limit int) (*TopUpAnomalies, 
 		SELECT %s
 		FROM top_ups t
 		LEFT JOIN users u ON t.user_id = u.id
-		WHERE t.create_time >= ? AND %s
+		WHERE t.create_time >= ? AND %s%s
 		ORDER BY t.create_time DESC
-		LIMIT ?`, topUpSelectColumns(), filters.any))
+		LIMIT ?`, topUpSelectColumns(), filters.any, topUpWhitelistSQL("t.user_id")))
 
 	rows, err := db.QueryWithTimeout(15*time.Second, query, startTime, limit)
 	if err != nil {
@@ -494,6 +503,17 @@ func GetTopUpAnomalies(days int, pendingHours int, limit int) (*TopUpAnomalies, 
 			ageHours = round2(float64(now-rec.CreateTime) / 3600)
 		}
 		items = append(items, TopUpAnomalyRecord{TopUpRecord: rec, AgeHours: ageHours})
+	}
+
+	markRetriedPendingTopUps(items)
+	for i := range items {
+		items[i].Severity = topUpAnomalySeverity(items[i])
+		if items[i].RetriedSuccess {
+			summary.RetriedPending++
+		}
+		if items[i].Severity == "high" {
+			summary.HighSeverity++
+		}
 	}
 
 	result := &TopUpAnomalies{

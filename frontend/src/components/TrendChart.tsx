@@ -1,10 +1,25 @@
-import { useState, useMemo, useRef, useEffect } from 'react'
-import { createPortal } from 'react-dom'
+import { useMemo } from 'react'
+import ReactECharts from 'echarts-for-react/esm/core'
+import * as echarts from 'echarts/core'
+import { BarChart, LineChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+import { BarChart3, TrendingUp } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card'
-import { BarChart3, TrendingUp, Calendar } from 'lucide-react'
-import { cn } from '../lib/utils'
+import { Skeleton } from './ui/skeleton'
+import { EmptyState } from './ui/page-shell'
+import { useTheme } from '../contexts/ThemeContext'
 
-interface DailyTrend {
+echarts.use([
+  BarChart,
+  LineChart,
+  GridComponent,
+  TooltipComponent,
+  LegendComponent,
+  CanvasRenderer,
+])
+
+export interface DailyTrend {
   date?: string
   hour?: string
   timestamp?: number
@@ -21,289 +36,262 @@ interface TrendChartProps {
 }
 
 export function TrendChart({ data, period, loading, totalRequests }: TrendChartProps) {
-  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
-  // 浮层用 portal 渲染到 body，避开 Card 的 overflow-hidden 裁切
-  const barTopsRef = useRef<Map<number, HTMLDivElement>>(new Map())
-  const [tipRect, setTipRect] = useState<{ top: number; left: number } | null>(null)
-
-  useEffect(() => {
-    if (hoveredIndex === null) {
-      setTipRect(null)
-      return
-    }
-    const el = barTopsRef.current.get(hoveredIndex)
-    if (!el) return
-    const update = () => {
-      const r = el.getBoundingClientRect()
-      // 锚点：柱子顶端中点
-      setTipRect({ top: r.top, left: r.left + r.width / 2 })
-    }
-    update()
-    window.addEventListener('scroll', update, true)
-    window.addEventListener('resize', update)
-    return () => {
-      window.removeEventListener('scroll', update, true)
-      window.removeEventListener('resize', update)
-    }
-  }, [hoveredIndex])
-
-  // Use period to determine hourly vs daily mode
+  const { resolvedTheme } = useTheme()
+  const isDark = resolvedTheme === 'dark'
   const isHourlyMode = period === '24h'
 
-  // 1. Data Processing
-  const processedData = useMemo(() => {
-    if (!data || data.length === 0) return []
-    const maxRequests = Math.max(...data.map(d => d.request_count), 1)
-    return data.map((d, i) => {
-      let displayDate = ''
-      if (d.timestamp) {
-        const date = new Date(d.timestamp * 1000)
-        if (isHourlyMode) {
-          displayDate = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
-        } else {
-          displayDate = date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
-        }
-      } else {
-        // Fallback to server string with proper formatting
-        if (isHourlyMode && d.hour) {
-          // Extract "HH:00" from "2026-02-17 16:00"
-          const timePart = d.hour.split(' ')[1]
-          displayDate = timePart || d.hour.slice(-5)
-        } else if (d.date) {
-          // Extract "MM-DD" from "2026-02-17"
-          displayDate = d.date.slice(5)
-        } else if (d.hour) {
-          // Fallback for hourly data in daily mode (shouldn't happen normally)
-          const timePart = d.hour.split(' ')[1]
-          displayDate = timePart || d.hour.slice(-5)
-        } else {
-          displayDate = ''
-        }
-      }
+  const periodText =
+    period === '24h'
+      ? '过去 24 小时逐小时吞吐与额度消耗双轴联动'
+      : period === '3d'
+        ? '过去 3 天每日调用量与额度走势'
+        : period === '7d'
+          ? '过去 7 天每日调用量与额度走势'
+          : '过去 14 天每日调用量与额度走势'
 
+  const seriesPoints = useMemo(() => {
+    if (!data || data.length === 0) return []
+    return data.map((d) => {
+      let label = ''
+      if (d.timestamp) {
+        const dt = new Date(d.timestamp * 1000)
+        label = isHourlyMode
+          ? dt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+          : dt.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
+      } else if (isHourlyMode && d.hour) {
+        label = d.hour.split(' ')[1] || d.hour.slice(-5)
+      } else if (d.date) {
+        label = d.date.slice(5)
+      } else if (d.hour) {
+        label = d.hour.split(' ')[1] || d.hour.slice(-5)
+      }
       return {
-        ...d,
-        height: (d.request_count / maxRequests) * 100,
-        displayDate,
-        x: i
+        label,
+        requests: Number(d.request_count || 0),
+        quotaUsd: Number(((d.quota_used || 0) / 500000).toFixed(4)),
+        uniqueUsers: d.unique_users,
       }
     })
   }, [data, isHourlyMode])
 
-  const maxVal = useMemo(() => Math.max(...data.map(d => d.request_count), 5), [data])
+  const hasActivity = useMemo(
+    () => seriesPoints.some((p) => p.requests > 0 || p.quotaUsd > 0),
+    [seriesPoints]
+  )
 
-  // Helper to generate grid lines
-  const gridLines = [0, 0.25, 0.5, 0.75, 1].map(p => Math.round(maxVal * p))
+  const option = useMemo(() => {
+    const labels = seriesPoints.map((p) => p.label)
+    const requests = seriesPoints.map((p) => p.requests)
+    const quotas = seriesPoints.map((p) => p.quotaUsd)
 
-  if (loading) {
-    return (
-      <Card className="col-span-1 shadow-sm h-[350px] flex items-center justify-center">
-        <div className="animate-pulse flex flex-col items-center">
-          <div className="h-4 w-32 bg-muted rounded mb-4"></div>
-          <div className="h-40 w-full bg-muted/20 rounded-lg"></div>
-        </div>
-      </Card>
-    )
-  }
+    const axisText = isDark ? '#94a3b8' : '#64748b'
+    const splitLine = isDark ? 'rgba(148, 163, 184, 0.1)' : 'rgba(15, 23, 42, 0.06)'
+    const barTop = isDark ? '#818cf8' : '#6366f1'
+    const barBottom = isDark ? 'rgba(99, 102, 241, 0.25)' : 'rgba(99, 102, 241, 0.32)'
+    const lineColor = isDark ? '#34d399' : '#059669'
+
+    return {
+      animationDuration: 450,
+      grid: {
+        top: 38,
+        right: 50,
+        bottom: 26,
+        left: 48,
+      },
+      legend: {
+        top: 0,
+        right: 0,
+        itemWidth: 10,
+        itemHeight: 6,
+        textStyle: {
+          color: axisText,
+          fontSize: 11,
+        },
+      },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: isDark ? 'rgba(15, 20, 34, 0.96)' : 'rgba(255, 255, 255, 0.98)',
+        borderColor: isDark ? 'rgba(99, 102, 241, 0.3)' : 'rgba(99, 102, 241, 0.18)',
+        borderWidth: 1,
+        padding: [10, 14],
+        textStyle: {
+          color: isDark ? '#f8fafc' : '#0f172a',
+          fontSize: 12,
+        },
+        axisPointer: {
+          type: 'shadow',
+          shadowStyle: {
+            color: isDark ? 'rgba(99, 102, 241, 0.07)' : 'rgba(99, 102, 241, 0.05)',
+          },
+        },
+        formatter: (params: unknown) => {
+          const items = Array.isArray(params) ? params : []
+          if (items.length === 0) return ''
+          const idx = (items[0] as { dataIndex?: number }).dataIndex ?? 0
+          const pt = seriesPoints[idx]
+          if (!pt) return ''
+          const usersRow =
+            pt.uniqueUsers !== undefined
+              ? `<div style="display:flex;justify-content:space-between;gap:18px;margin-top:5px;color:${axisText}"><span>活跃用户</span><span style="font-variant-numeric:tabular-nums;font-weight:600;color:${isDark ? '#e2e8f0' : '#0f172a'}">${pt.uniqueUsers.toLocaleString('zh-CN')}</span></div>`
+              : ''
+          return `
+            <div style="min-width:160px;font-family:inherit">
+              <div style="font-size:11px;color:${axisText};margin-bottom:7px;font-weight:600">${pt.label}</div>
+              <div style="display:flex;justify-content:space-between;gap:18px">
+                <span style="display:inline-flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:2px;background:${barTop}"></span>请求次数</span>
+                <span style="font-variant-numeric:tabular-nums;font-weight:700">${pt.requests.toLocaleString('zh-CN')}</span>
+              </div>
+              <div style="display:flex;justify-content:space-between;gap:18px;margin-top:5px">
+                <span style="display:inline-flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:99px;background:${lineColor}"></span>消耗额度</span>
+                <span style="font-variant-numeric:tabular-nums;font-weight:700;color:${lineColor}">$${pt.quotaUsd.toFixed(2)}</span>
+              </div>
+              ${usersRow}
+            </div>
+          `
+        },
+      },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: {
+          color: axisText,
+          fontSize: 11,
+          hideOverlap: true,
+        },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          splitNumber: 4,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          splitLine: { lineStyle: { color: splitLine, type: 'dashed' } },
+          axisLabel: {
+            color: axisText,
+            fontSize: 11,
+            formatter: (v: number) =>
+              v >= 1_000_000
+                ? `${(v / 1_000_000).toFixed(1)}M`
+                : v >= 1_000
+                  ? `${(v / 1_000).toFixed(0)}k`
+                  : `${v}`,
+          },
+        },
+        {
+          type: 'value',
+          splitNumber: 4,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          splitLine: { show: false },
+          axisLabel: {
+            color: axisText,
+            fontSize: 11,
+            formatter: (v: number) => `$${v >= 100 ? v.toFixed(0) : v.toFixed(1)}`,
+          },
+        },
+      ],
+      series: [
+        {
+          name: '请求次数',
+          type: 'bar',
+          yAxisIndex: 0,
+          barMaxWidth: 22,
+          itemStyle: {
+            borderRadius: [5, 5, 0, 0],
+            color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+              { offset: 0, color: barTop },
+              { offset: 1, color: barBottom },
+            ]),
+          },
+          emphasis: {
+            itemStyle: {
+              color: isDark ? '#a5b4fc' : '#4f46e5',
+            },
+          },
+          data: requests,
+        },
+        {
+          name: '消耗额度 ($)',
+          type: 'line',
+          yAxisIndex: 1,
+          smooth: 0.35,
+          symbol: 'circle',
+          symbolSize: 6,
+          showSymbol: seriesPoints.length <= 14,
+          lineStyle: {
+            width: 2.5,
+            color: lineColor,
+          },
+          itemStyle: {
+            color: lineColor,
+            borderWidth: 2,
+            borderColor: isDark ? '#111624' : '#ffffff',
+          },
+          areaStyle: {
+            color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+              {
+                offset: 0,
+                color: isDark ? 'rgba(52, 211, 153, 0.24)' : 'rgba(16, 185, 129, 0.16)',
+              },
+              {
+                offset: 1,
+                color: 'rgba(52, 211, 153, 0.0)',
+              },
+            ]),
+          },
+          data: quotas,
+        },
+      ],
+    }
+  }, [isDark, seriesPoints])
 
   return (
-    <Card className="glass-card shadow-sm hover:shadow-lg transition-all duration-300 border-border/50 flex flex-col h-full relative overflow-hidden">
-      <div className="absolute -left-20 -top-20 w-64 h-64 rounded-full opacity-10 bg-primary blur-3xl pointer-events-none" />
-      <CardHeader className="pb-0 shrink-0 relative z-10">
-        <div className="flex items-center justify-between">
-          <div className="space-y-1">
-            <CardTitle className="text-lg flex items-center gap-2">
-              <div className="p-2 bg-primary/10 rounded-lg text-primary">
-                <TrendingUp className="w-5 h-5" />
-              </div>
-              {isHourlyMode ? '每小时请求趋势' : '每日请求趋势'}
-            </CardTitle>
-            <CardDescription>
-              {period === '24h' ? '24小时' : period === '3d' ? '近3天' : period === '7d' ? '近7天' : '近14天'}数据概览
-            </CardDescription>
+    <Card className="flex flex-col h-full overflow-hidden relative">
+      <div className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-indigo-500/70 via-sky-500/50 to-emerald-500/70" />
+      <CardHeader className="pb-2 flex-row items-center justify-between space-y-0">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-indigo-500/20 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300">
+            <TrendingUp className="h-4 w-4" />
           </div>
-          <div className="text-right hidden sm:block">
-            <div className="text-2xl font-bold text-primary">
-              {(totalRequests ?? data.reduce((acc, curr) => acc + Number(curr.request_count), 0)).toLocaleString()}
-            </div>
-            <div className="text-xs text-muted-foreground font-medium">请求总数</div>
+          <div>
+            <CardTitle className="text-sm font-semibold">请求与额度消耗趋势</CardTitle>
+            <CardDescription className="mt-0.5">{periodText}</CardDescription>
           </div>
         </div>
+        {totalRequests !== undefined && (
+          <div className="rounded-xl border border-border/80 bg-muted/40 px-3 py-1.5 text-right">
+            <div className="text-[10px] font-medium text-muted-foreground">窗口总请求</div>
+            <div className="text-sm font-bold tabular-nums text-foreground">
+              {totalRequests.toLocaleString('zh-CN')}
+            </div>
+          </div>
+        )}
       </CardHeader>
-      <CardContent className="flex-1 flex flex-col justify-end pb-16 min-h-[350px]">
-        {processedData.length > 0 ? (
-          <div className="relative h-[240px] w-full select-none pl-8 border-b border-border/50 shrink-0">
-            {/* Background Grid */}
-            <div className="absolute inset-0 flex flex-col justify-between text-xs text-muted-foreground/30 pointer-events-none">
-              {gridLines.reverse().map((val, i) => (
-                <div key={i} className="flex items-center w-full relative">
-                  <span className="absolute -left-8 w-7 text-right text-[10px]">{val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val}</span>
-                  <div className="w-full h-[1px] bg-border/40 border-dashed border-t border-muted-foreground/20"></div>
-                </div>
-              ))}
-            </div>
 
-            {/* Chart Area */}
-            <div className="absolute inset-0 ml-0 flex items-end justify-between gap-1.5 sm:gap-2 pl-2 z-10">
-              {processedData.map((item, index) => {
-                const total = processedData.length;
-                // Label visibility: show fewer labels when there are many bars
-                let showLabel: boolean
-                if (isHourlyMode) {
-                  // Hourly: show every 3rd label to avoid overlap (24 bars)
-                  showLabel = index % 3 === 0 || index === total - 1
-                } else if (total <= 7) {
-                  showLabel = true
-                } else if (total <= 14) {
-                  showLabel = index % 2 === 0 || index === total - 1
-                } else {
-                  showLabel = index % 3 === 0 || index === total - 1
-                }
-
-                return (
-                  <div
-                    key={index}
-                    className="relative flex-1 h-full flex items-end justify-center group"
-                    onMouseEnter={() => setHoveredIndex(index)}
-                    onMouseLeave={() => setHoveredIndex(null)}
-                  >
-                    {/* Ghost Background Bar */}
-                    <div className="absolute inset-x-0 bottom-0 top-0 bg-muted/20 rounded-t-sm opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
-
-                    {/* Active Bar */}
-                    <div
-                      className="relative w-full flex items-end transition-all duration-500 ease-out z-10"
-                      style={{ height: '100%' }}
-                    >
-                      <div
-                        ref={(el) => {
-                          // 把每根柱子顶端 DOM 引用存起来，tooltip 用 getBoundingClientRect 跟它对齐
-                          if (el) barTopsRef.current.set(index, el)
-                          else barTopsRef.current.delete(index)
-                        }}
-                        className={cn(
-                          "w-full rounded-t-sm transition-all duration-300 relative border-t border-x border-white/10",
-                          "bg-gradient-to-b from-primary to-primary/80 dark:from-primary/90 dark:to-primary/60",
-                          hoveredIndex === index
-                            ? "opacity-100 shadow-[0_0_15px_rgba(var(--primary),0.3)] brightness-110"
-                            : "opacity-85 hover:opacity-100"
-                        )}
-                        style={{
-                          height: `${Math.max(item.height, 1.5)}%`,
-                        }}
-                      >
-                      </div>
-                    </div>
-
-                    {/* X-Axis Label */}
-                    <div className={cn(
-                      "absolute top-full mt-2 left-1/2 text-[9px] text-muted-foreground font-medium transition-all duration-200 -translate-x-1/2 whitespace-nowrap",
-                      showLabel ? "opacity-70" : "opacity-0"
-                    )}>
-                      {item.displayDate}
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
+      <CardContent className="flex-1 pt-2 flex flex-col justify-center min-h-[295px]">
+        {loading ? (
+          <div className="space-y-3 py-4">
+            <Skeleton className="h-60 w-full rounded-xl" />
           </div>
+        ) : seriesPoints.length === 0 || !hasActivity ? (
+          <EmptyState
+            icon={BarChart3}
+            title="当前时间窗口内暂无请求流量"
+            description="产生模型调用日志后，此处将实时展示请求量与额度双轴曲线"
+            className="h-[260px] border-none bg-muted/20"
+          />
         ) : (
-          <div className="h-[250px] flex flex-col items-center justify-center text-muted-foreground bg-muted/5 rounded-xl border border-dashed border-muted">
-            <BarChart3 className="w-10 h-10 mb-2 opacity-20" />
-            <p className="text-sm">暂无趋势数据</p>
-          </div>
+          <ReactECharts
+            echarts={echarts}
+            option={option}
+            notMerge
+            lazyUpdate
+            style={{ height: '275px', width: '100%' }}
+          />
         )}
       </CardContent>
-
-      {/* Floating tooltip — portaled to body, anchored to bar top */}
-      {hoveredIndex !== null && tipRect && processedData[hoveredIndex] && createPortal(
-        <FloatingBarTooltip
-          item={processedData[hoveredIndex]}
-          isHourlyMode={isHourlyMode}
-          anchorTop={tipRect.top}
-          anchorLeft={tipRect.left}
-        />,
-        document.body
-      )}
     </Card>
-  )
-}
-
-interface FloatingBarTooltipProps {
-  item: {
-    timestamp?: number
-    hour?: string
-    date?: string
-    request_count: number
-    unique_users?: number
-    quota_used: number
-  }
-  isHourlyMode: boolean
-  anchorTop: number    // 柱子顶端在视口的 top
-  anchorLeft: number   // 柱子顶端在视口的 left（中心）
-}
-
-function FloatingBarTooltip({ item, isHourlyMode, anchorTop, anchorLeft }: FloatingBarTooltipProps) {
-  const ref = useRef<HTMLDivElement>(null)
-  const [adjusted, setAdjusted] = useState<{ top: number; left: number } | null>(null)
-
-  // 浮层挂载后量自身大小，再做边界纠正：宽超左/右、高超上时翻到柱子下方
-  useEffect(() => {
-    if (!ref.current) return
-    const tip = ref.current.getBoundingClientRect()
-    const GAP = 8
-    let top = anchorTop - tip.height - GAP   // 默认在柱子上方
-    let left = anchorLeft - tip.width / 2
-
-    if (top < 8) {
-      // 上方空间不够 → 翻到柱子下方（柱子顶 + 一些偏移）
-      top = anchorTop + GAP
-    }
-    if (left < 8) left = 8
-    if (left + tip.width > window.innerWidth - 8) left = window.innerWidth - tip.width - 8
-
-    setAdjusted({ top, left })
-  }, [anchorTop, anchorLeft])
-
-  return (
-    <div
-      ref={ref}
-      style={{
-        position: 'fixed',
-        top: adjusted?.top ?? anchorTop,
-        left: adjusted?.left ?? anchorLeft,
-        opacity: adjusted ? 1 : 0,
-        pointerEvents: 'none',
-        zIndex: 50,
-      }}
-      className="bg-popover text-popover-foreground text-xs rounded-lg shadow-xl border border-border/60 p-3 min-w-[180px] whitespace-nowrap"
-    >
-      <div className="font-semibold mb-1 flex items-center gap-2 border-b border-border/50 pb-1.5">
-        <Calendar className="w-3 h-3 text-muted-foreground shrink-0" />
-        <span className="truncate">
-          {item.timestamp ? (
-            isHourlyMode
-              ? new Date(item.timestamp * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-              : new Date(item.timestamp * 1000).toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
-          ) : (isHourlyMode ? (item.hour || '') : (item.date || ''))}
-        </span>
-      </div>
-      <div className="space-y-1.5 mt-2">
-        <div className="flex justify-between items-center gap-6">
-          <span className="text-muted-foreground">请求数</span>
-          <span className="font-mono font-bold tabular-nums">{Number(item.request_count).toLocaleString()}</span>
-        </div>
-        {item.unique_users !== undefined && (
-          <div className="flex justify-between items-center gap-6">
-            <span className="text-muted-foreground">用户数</span>
-            <span className="font-mono tabular-nums">{item.unique_users}</span>
-          </div>
-        )}
-        <div className="flex justify-between items-center gap-6">
-          <span className="text-muted-foreground">消耗</span>
-          <span className="font-mono tabular-nums">${(Number(item.quota_used) / 500000).toFixed(4)}</span>
-        </div>
-      </div>
-    </div>
   )
 }

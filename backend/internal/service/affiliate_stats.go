@@ -63,18 +63,21 @@ func buildAffiliateAggWhere(params AffiliateStatsParams) (string, []interface{},
 	args := []interface{}{"success"}
 	argIdx := 2
 
-	if params.StartDate != "" {
-		if ts, err := util.ParseDateToTimestampPublic(params.StartDate, false); err == nil {
-			where = append(where, fmt.Sprintf("t.complete_time >= %s", db.Placeholder(argIdx)))
-			args = append(args, ts)
-			argIdx++
-		}
-	}
-	if params.EndDate != "" {
-		if ts, err := util.ParseDateToTimestampPublic(params.EndDate, true); err == nil {
-			where = append(where, fmt.Sprintf("t.complete_time <= %s", db.Placeholder(argIdx)))
-			args = append(args, ts)
-			argIdx++
+	if params.StartDate != "" || params.EndDate != "" {
+		startTs, endTs, err := util.ParseDateRange(params.StartDate, params.EndDate)
+		if err != nil {
+			where = append(where, "1=0")
+		} else {
+			if startTs != nil {
+				where = append(where, fmt.Sprintf("t.complete_time >= %s", db.Placeholder(argIdx)))
+				args = append(args, *startTs)
+				argIdx++
+			}
+			if endTs != nil {
+				where = append(where, fmt.Sprintf("t.complete_time <= %s", db.Placeholder(argIdx)))
+				args = append(args, *endTs)
+				argIdx++
+			}
 		}
 	}
 
@@ -111,6 +114,9 @@ func affiliateSortDir(dir string) string {
 
 // ListAffiliateStats 按 inviter_id 聚合 top_ups（只算 success），返回分页列表。
 func ListAffiliateStats(params AffiliateStatsParams) (*PaginatedAffiliateStats, error) {
+	if _, _, err := util.ParseDateRange(params.StartDate, params.EndDate); err != nil {
+		return nil, err
+	}
 	if params.Page < 1 {
 		params.Page = 1
 	}
@@ -222,6 +228,9 @@ func ListAffiliateStats(params AffiliateStatsParams) (*PaginatedAffiliateStats, 
 // GetAffiliateStatsSummary 计算顶部统计卡片所需的整体汇总。
 // 与列表用同一组过滤（status / 日期 / 邀请人关键字），保证卡片与表格口径一致。
 func GetAffiliateStatsSummary(params AffiliateStatsParams) (*AffiliateStatsSummary, error) {
+	if _, _, err := util.ParseDateRange(params.StartDate, params.EndDate); err != nil {
+		return nil, err
+	}
 	db := database.Get()
 	aggWhere, aggArgs, aggNextIdx := buildAffiliateAggWhere(params)
 

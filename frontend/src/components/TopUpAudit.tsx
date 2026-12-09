@@ -1,13 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ElementType } from 'react'
-import { Activity, AlertTriangle, Clock, CreditCard, Loader2, RefreshCw, ShieldCheck } from 'lucide-react'
+import {
+  Activity,
+  AlertTriangle,
+  ArrowUpRight,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
+import { useInspector } from '../contexts/InspectorContext'
 import { useToast } from './Toast'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card'
 import { Select } from './ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table'
+import { Skeleton, TableSkeleton } from './ui/skeleton'
+import { FilterToolbar, EmptyState } from './ui/page-shell'
+import { StatCard } from './StatCard'
+import { cn } from '../lib/utils'
+import { PaymentMethodChip, PaymentProviderLabel } from './topUpShared'
 
 interface ProviderHealth {
   provider: string
@@ -38,6 +52,8 @@ interface AuditSummary {
   invalid_amount: number
   empty_trade_no: number
   unknown_status: number
+  retried_pending?: number
+  high_severity?: number
 }
 
 interface AnomalyRecord {
@@ -56,6 +72,8 @@ interface AnomalyRecord {
   completion_seconds: number
   anomaly_reasons?: string[]
   age_hours: number
+  retried_success?: boolean
+  severity?: 'high' | 'medium' | 'low'
 }
 
 interface AnomaliesResponse {
@@ -65,12 +83,52 @@ interface AnomaliesResponse {
   items: AnomalyRecord[]
 }
 
-interface Props { active: boolean }
+interface Props {
+  active: boolean
+  /** 点击异常订单时打开订单详情抽屉 */
+  onOpenOrder?: (record: AnomalyRecord) => void
+}
 
-const fmtMoney = (n: number) => `¥${(n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-const fmtNum = (n: number) => (n || 0).toLocaleString()
+type AnomalyCategory = 'all' | 'pending' | 'timing' | 'value' | 'high'
+
+const TIMING_REASONS = ['完成早于创建']
+const VALUE_REASONS = ['金额异常', '额度异常', '空交易号']
+
+function matchCategory(row: AnomalyRecord, cat: AnomalyCategory) {
+  const reasons = row.anomaly_reasons || []
+  switch (cat) {
+    case 'pending':
+      return reasons.includes('超时待支付')
+    case 'timing':
+      return reasons.some((r) => TIMING_REASONS.includes(r))
+    case 'value':
+      return reasons.some((r) => VALUE_REASONS.includes(r))
+    case 'high':
+      return row.severity === 'high'
+    default:
+      return true
+  }
+}
+
+const SEVERITY_META: Record<string, { label: string; className: string; rank: number }> = {
+  high: { label: '高', className: 'bg-rose-500/10 text-rose-600 dark:text-rose-300 border-rose-500/25', rank: 0 },
+  medium: { label: '中', className: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25', rank: 1 },
+  low: { label: '低', className: 'bg-muted text-muted-foreground border-border', rank: 2 },
+}
+
+const fmtMoney = (n: number) =>
+  `¥${(n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+const fmtNum = (n: number) => (n || 0).toLocaleString('zh-CN')
 const fmtPct = (n: number) => `${(n || 0).toFixed(2)}%`
-const fmtTime = (ts: number) => ts ? new Date(ts * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '-'
+const fmtTime = (ts: number) =>
+  ts
+    ? new Date(ts * 1000).toLocaleString('zh-CN', {
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : '-'
 
 function formatDuration(secs: number) {
   if (!secs) return '-'
@@ -95,14 +153,18 @@ function statusVariant(status: string): 'success' | 'warning' | 'destructive' | 
   return 'outline'
 }
 
-export function TopUpAudit({ active }: Props) {
+export function TopUpAudit({ active, onOpenOrder }: Props) {
   const { token } = useAuth()
+  const { inspectUser } = useInspector()
   const { showToast } = useToast()
   const apiUrl = import.meta.env.VITE_API_URL || ''
-  const headers = useMemo(() => ({
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${token}`,
-  }), [token])
+  const headers = useMemo(
+    () => ({
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    }),
+    [token]
+  )
 
   const [days, setDays] = useState(30)
   const [pendingHours, setPendingHours] = useState(2)
@@ -110,39 +172,51 @@ export function TopUpAudit({ active }: Props) {
   const [anomalies, setAnomalies] = useState<AnomaliesResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const [category, setCategory] = useState<AnomalyCategory>('all')
+  const [hideRetried, setHideRetried] = useState(false)
   const initialLoadedRef = useRef(false)
 
-  const safeFetch = useCallback(async <T,>(path: string): Promise<T | null> => {
-    try {
-      const res = await fetch(`${apiUrl}${path}`, { headers })
-      const data = await res.json()
-      if (!data.success) {
-        console.warn(`fetch ${path} failed:`, data.error?.message)
+  const safeFetch = useCallback(
+    async <T,>(path: string): Promise<T | null> => {
+      try {
+        const res = await fetch(`${apiUrl}${path}`, { headers })
+        const data = await res.json()
+        if (!data.success) {
+          console.warn(`fetch ${path} failed:`, data.error?.message)
+          return null
+        }
+        return data.data as T
+      } catch (error) {
+        console.error(`fetch ${path} error:`, error)
         return null
       }
-      return data.data as T
-    } catch (error) {
-      console.error(`fetch ${path} error:`, error)
-      return null
-    }
-  }, [apiUrl, headers])
+    },
+    [apiUrl, headers]
+  )
 
   const fetchProviderHealth = useCallback(async () => {
-    const data = await safeFetch<ProviderHealth[]>(`/api/top-ups/analytics/provider-health?days=${days}`)
+    const data = await safeFetch<ProviderHealth[]>(
+      `/api/top-ups/analytics/provider-health?days=${days}`
+    )
     if (data) setProviderHealth(data)
   }, [safeFetch, days])
 
   const fetchAnomalies = useCallback(async () => {
-    const data = await safeFetch<AnomaliesResponse>(`/api/top-ups/analytics/anomalies?days=${days}&pending_hours=${pendingHours}&limit=50`)
+    const data = await safeFetch<AnomaliesResponse>(
+      `/api/top-ups/analytics/anomalies?days=${days}&pending_hours=${pendingHours}&limit=50`
+    )
     if (data) setAnomalies(data)
   }, [safeFetch, days, pendingHours])
 
-  const fetchAll = useCallback(async (showDoneToast = false) => {
-    setRefreshing(true)
-    await Promise.all([fetchProviderHealth(), fetchAnomalies()])
-    setRefreshing(false)
-    if (showDoneToast) showToast('success', '审计数据已刷新')
-  }, [fetchProviderHealth, fetchAnomalies, showToast])
+  const fetchAll = useCallback(
+    async (showDoneToast = false) => {
+      setRefreshing(true)
+      await Promise.all([fetchProviderHealth(), fetchAnomalies()])
+      setRefreshing(false)
+      if (showDoneToast) showToast('success', '审计数据已刷新')
+    },
+    [fetchProviderHealth, fetchAnomalies, showToast]
+  )
 
   useEffect(() => {
     if (!active || initialLoadedRef.current) return
@@ -152,204 +226,398 @@ export function TopUpAudit({ active }: Props) {
   }, [active, fetchAll])
 
   useEffect(() => {
-    if (initialLoadedRef.current) fetchAll()
+    if (initialLoadedRef.current) void fetchAll()
   }, [fetchAll])
 
-  if (loading && !initialLoadedRef.current) {
-    return (
-      <div className="flex justify-center items-center py-20">
-        <Loader2 className="h-10 w-10 animate-spin text-primary" />
-      </div>
-    )
-  }
-
   const summary = anomalies?.summary
+  const toggleCategory = (cat: AnomalyCategory) => setCategory((prev) => (prev === cat ? 'all' : cat))
+  const activeRing = (cat: AnomalyCategory) => category === cat && 'border-foreground/40 bg-accent/30'
+
+  const filteredItems = useMemo(() => {
+    const items = (anomalies?.items || []).filter(
+      (row) => matchCategory(row, category) && !(hideRetried && row.retried_success)
+    )
+    // 高优先级置顶，同级按创建时间倒序
+    return [...items].sort((a, b) => {
+      const ra = SEVERITY_META[a.severity || 'medium']?.rank ?? 1
+      const rb = SEVERITY_META[b.severity || 'medium']?.rank ?? 1
+      if (ra !== rb) return ra - rb
+      return b.create_time - a.create_time
+    })
+  }, [anomalies, category, hideRetried])
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="w-32">
-            <Select value={days.toString()} onChange={e => setDays(parseInt(e.target.value))}>
-              <option value="7">近 7 天</option>
-              <option value="30">近 30 天</option>
-              <option value="90">近 90 天</option>
-              <option value="365">近 1 年</option>
-            </Select>
-          </div>
-          <div className="w-36">
-            <Select value={pendingHours.toString()} onChange={e => setPendingHours(parseInt(e.target.value))}>
-              <option value="1">超时 1 小时</option>
-              <option value="2">超时 2 小时</option>
-              <option value="6">超时 6 小时</option>
-              <option value="24">超时 24 小时</option>
-            </Select>
-          </div>
+    <div className="space-y-4">
+      <FilterToolbar
+        rightSlot={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => fetchAll(true)}
+            disabled={refreshing || loading}
+            className="h-8 gap-1.5 text-xs"
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
+            刷新审计
+          </Button>
+        }
+      >
+        <Select
+          value={days.toString()}
+          onChange={(e) => setDays(parseInt(e.target.value, 10))}
+          className="h-8 text-xs w-28"
+        >
+          <option value="7">近 7 天</option>
+          <option value="30">近 30 天</option>
+          <option value="90">近 90 天</option>
+          <option value="365">近 1 年</option>
+        </Select>
+
+        <Select
+          value={pendingHours.toString()}
+          onChange={(e) => setPendingHours(parseInt(e.target.value, 10))}
+          className="h-8 text-xs w-32"
+        >
+          <option value="1">超时 1 小时</option>
+          <option value="2">超时 2 小时</option>
+          <option value="6">超时 6 小时</option>
+          <option value="24">超时 24 小时</option>
+        </Select>
+      </FilterToolbar>
+
+      {loading && !anomalies ? (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <Skeleton key={i} className="h-24" />
+          ))}
         </div>
-        <Button variant="outline" size="sm" onClick={() => fetchAll(true)} disabled={refreshing} className="h-9">
-          <RefreshCw className={`h-4 w-4 mr-2 ${refreshing ? 'animate-spin' : ''}`} />
-          刷新审计
-        </Button>
-      </div>
+      ) : (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <StatCard
+            title="异常订单总数"
+            value={summary?.total_anomalies || 0}
+            subValue={`${fmtNum(summary?.high_severity || 0)} 笔高优先级 · ${fmtNum(summary?.unknown_status || 0)} 笔未知状态`}
+            icon={AlertTriangle}
+            color={(summary?.total_anomalies || 0) > 0 ? 'red' : 'emerald'}
+            className={cn(activeRing('high'))}
+            onClick={() => toggleCategory('high')}
+          />
+          <StatCard
+            title="超时待支付"
+            value={summary?.overdue_pending || 0}
+            subValue={`${fmtNum(summary?.pending_24h || 0)} 笔滞留超 24h · ${fmtNum(summary?.retried_pending || 0)} 笔已重拍`}
+            icon={Clock}
+            color={(summary?.overdue_pending || 0) > 0 ? 'amber' : 'gray'}
+            className={cn(activeRing('pending'))}
+            onClick={() => toggleCategory('pending')}
+          />
+          <StatCard
+            title="时序异常订单"
+            value={summary?.complete_before_create || 0}
+            subValue="完成时间早于创建时间"
+            icon={Activity}
+            color={(summary?.complete_before_create || 0) > 0 ? 'amber' : 'gray'}
+            className={cn(activeRing('timing'))}
+            onClick={() => toggleCategory('timing')}
+          />
+          <StatCard
+            title="金额与单号异常"
+            value={(summary?.invalid_money || 0) + (summary?.invalid_amount || 0) + (summary?.empty_trade_no || 0)}
+            subValue={`${fmtNum(summary?.empty_trade_no || 0)} 笔缺失交易号`}
+            icon={CreditCard}
+            color={
+              (summary?.invalid_money || 0) + (summary?.invalid_amount || 0) + (summary?.empty_trade_no || 0) > 0
+                ? 'red'
+                : 'gray'
+            }
+            className={cn(activeRing('value'))}
+            onClick={() => toggleCategory('value')}
+          />
+        </div>
+      )}
 
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <AuditMetric title="异常订单" value={summary?.total_anomalies || 0} detail={`${fmtNum(summary?.unknown_status || 0)} 个未知状态`} icon={AlertTriangle} tone="red" />
-        <AuditMetric title="超时待支付" value={summary?.overdue_pending || 0} detail={`${fmtNum(summary?.pending_24h || 0)} 笔超过 24 小时`} icon={Clock} tone="amber" />
-        <AuditMetric title="时间异常" value={summary?.complete_before_create || 0} detail="完成时间早于创建时间" icon={Activity} tone="blue" />
-        <AuditMetric title="金额异常" value={(summary?.invalid_money || 0) + (summary?.invalid_amount || 0)} detail={`${fmtNum(summary?.empty_trade_no || 0)} 笔空交易号`} icon={CreditCard} tone="slate" />
-      </div>
-
-      <ProviderHealthTable data={providerHealth} />
-      <AnomalyTable data={anomalies?.items || []} />
+      <ProviderHealthTable data={providerHealth} loading={loading && providerHealth.length === 0} />
+      <AnomalyTable
+        data={filteredItems}
+        totalLoaded={anomalies?.items?.length || 0}
+        loading={loading && !anomalies}
+        onInspectUser={inspectUser}
+        onOpenOrder={onOpenOrder}
+        category={category}
+        onClearCategory={() => setCategory('all')}
+        hideRetried={hideRetried}
+        onToggleHideRetried={() => setHideRetried((v) => !v)}
+      />
     </div>
   )
 }
 
-function AuditMetric({
-  title, value, detail, icon: Icon, tone,
+function ProviderHealthTable({
+  data,
+  loading,
 }: {
-  title: string
-  value: number
-  detail: string
-  icon: ElementType
-  tone: 'red' | 'amber' | 'blue' | 'slate'
+  data: ProviderHealth[]
+  loading: boolean
 }) {
-  const toneClass = {
-    red: 'text-red-600 bg-red-50 dark:bg-red-950/20',
-    amber: 'text-amber-600 bg-amber-50 dark:bg-amber-950/20',
-    blue: 'text-blue-600 bg-blue-50 dark:bg-blue-950/20',
-    slate: 'text-slate-600 bg-slate-50 dark:bg-slate-900/40',
-  }[tone]
-
   return (
-    <Card>
-      <CardContent className="p-4">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <div className="text-xs text-muted-foreground">{title}</div>
-            <div className="mt-2 text-2xl font-bold tabular-nums">{fmtNum(value)}</div>
-          </div>
-          <div className={`rounded-full p-2 ${toneClass}`}>
-            <Icon className="h-5 w-5" />
-          </div>
-        </div>
-        <div className="mt-2 text-xs text-muted-foreground">{detail}</div>
-      </CardContent>
-    </Card>
-  )
-}
-
-function ProviderHealthTable({ data }: { data: ProviderHealth[] }) {
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base flex items-center gap-2">
-          <ShieldCheck className="h-4 w-4 text-primary" />
+    <Card className="overflow-hidden">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-sm font-semibold flex items-center gap-2">
+          <ShieldCheck className="h-4 w-4 text-muted-foreground" />
           支付渠道健康度
         </CardTitle>
-        <CardDescription>按支付渠道和方式统计成功率、失败率、过期率与完成耗时</CardDescription>
+        <CardDescription>按支付渠道与方式统计转化成功率、失败过期率与回调耗时</CardDescription>
       </CardHeader>
-      <CardContent className="p-0">
-        <Table>
-          <TableHeader className="bg-muted/50">
-            <TableRow>
-              <TableHead>渠道</TableHead>
-              <TableHead>方式</TableHead>
-              <TableHead className="text-right">订单</TableHead>
-              <TableHead className="text-right">成功率</TableHead>
-              <TableHead className="text-right hidden md:table-cell">失败 / 过期</TableHead>
-              <TableHead className="text-right hidden lg:table-cell">平均 / P95</TableHead>
-              <TableHead className="text-right">收入</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {data.length === 0 ? (
+      <CardContent className="p-0 border-t border-border [&>div]:border-0 [&>div]:rounded-none">
+        {loading ? (
+          <div className="p-4">
+            <TableSkeleton rows={4} columns={6} />
+          </div>
+        ) : data.length === 0 ? (
+          <div className="p-6">
+            <EmptyState
+              icon={ShieldCheck}
+              title="暂无渠道健康度数据"
+              description="选定时间范围内没有支付渠道记录"
+              className="border-none bg-transparent py-6"
+            />
+          </div>
+        ) : (
+          <Table>
+            <TableHeader>
               <TableRow>
-                <TableCell colSpan={7} className="py-8 text-center text-sm text-muted-foreground">暂无数据</TableCell>
+                <TableHead>支付渠道</TableHead>
+                <TableHead>支付方式</TableHead>
+                <TableHead className="text-right">总订单</TableHead>
+                <TableHead className="text-right">成功率</TableHead>
+                <TableHead className="text-right hidden md:table-cell">失败 / 过期率</TableHead>
+                <TableHead className="text-right hidden lg:table-cell">平均 / P95 耗时</TableHead>
+                <TableHead className="text-right">实收贡献</TableHead>
               </TableRow>
-            ) : data.map(row => (
-              <TableRow key={`${row.provider}-${row.method}`}>
-                <TableCell className="font-medium">{row.provider}</TableCell>
-                <TableCell><Badge variant="outline" className="font-normal">{row.method}</Badge></TableCell>
-                <TableCell className="text-right tabular-nums">{fmtNum(row.total_count)}</TableCell>
-                <TableCell className="text-right">
-                  <Badge variant={row.success_rate >= 90 ? 'success' : row.success_rate >= 70 ? 'warning' : 'destructive'} className="justify-center min-w-[4rem]">
-                    {fmtPct(row.success_rate)}
-                  </Badge>
-                </TableCell>
-                <TableCell className="text-right hidden md:table-cell text-sm text-muted-foreground">
-                  {fmtPct(row.failure_rate)} / {fmtPct(row.expired_rate)}
-                </TableCell>
-                <TableCell className="text-right hidden lg:table-cell text-sm text-muted-foreground">
-                  {formatDuration(row.avg_completion_secs)} / {formatDuration(row.p95_completion_secs)}
-                </TableCell>
-                <TableCell className="text-right font-mono">{fmtMoney(row.revenue)}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {data.map((row) => (
+                <TableRow key={`${row.provider}-${row.method}`}>
+                  <TableCell className="font-medium text-foreground">
+                    {row.provider || '未知渠道'}
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="outline" className="font-normal">
+                      {row.method || '未知'}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="text-right font-mono tabular-nums">
+                    {fmtNum(row.total_count)}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <Badge
+                      variant={
+                        row.success_rate >= 90
+                          ? 'success'
+                          : row.success_rate >= 70
+                            ? 'warning'
+                            : 'destructive'
+                      }
+                      className="justify-center min-w-[4rem] font-mono tabular-nums"
+                    >
+                      {fmtPct(row.success_rate)}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="text-right hidden md:table-cell text-xs text-muted-foreground font-mono tabular-nums">
+                    {fmtPct(row.failure_rate)} / {fmtPct(row.expired_rate)}
+                  </TableCell>
+                  <TableCell className="text-right hidden lg:table-cell text-xs text-muted-foreground tabular-nums">
+                    {formatDuration(row.avg_completion_secs)} / {formatDuration(row.p95_completion_secs)}
+                  </TableCell>
+                  <TableCell className="text-right font-mono font-medium tabular-nums">
+                    {fmtMoney(row.revenue)}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
       </CardContent>
     </Card>
   )
 }
 
-function AnomalyTable({ data }: { data: AnomalyRecord[] }) {
+function AnomalyTable({
+  data,
+  totalLoaded,
+  loading,
+  onInspectUser,
+  onOpenOrder,
+  category,
+  onClearCategory,
+  hideRetried,
+  onToggleHideRetried,
+}: {
+  data: AnomalyRecord[]
+  totalLoaded: number
+  loading: boolean
+  onInspectUser: (userId: number, username?: string) => void
+  onOpenOrder?: (record: AnomalyRecord) => void
+  category: AnomalyCategory
+  onClearCategory: () => void
+  hideRetried: boolean
+  onToggleHideRetried: () => void
+}) {
+  const categoryLabel: Record<AnomalyCategory, string> = {
+    all: '',
+    pending: '超时待支付',
+    timing: '时序异常',
+    value: '金额与单号异常',
+    high: '高优先级',
+  }
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base flex items-center gap-2">
-          <AlertTriangle className="h-4 w-4 text-amber-500" />
-          异常订单中心
-        </CardTitle>
-        <CardDescription>展示最近范围内需要人工核对的充值订单</CardDescription>
+    <Card className="overflow-hidden">
+      <CardHeader className="pb-3 flex-row items-start justify-between space-y-0 gap-3 flex-wrap">
+        <div>
+          <CardTitle className="text-sm font-semibold flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+            异常订单巡检清单
+            {category !== 'all' && (
+              <button
+                type="button"
+                onClick={onClearCategory}
+                className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-normal text-muted-foreground hover:text-foreground"
+                title="清除筛选"
+              >
+                {categoryLabel[category]} ×
+              </button>
+            )}
+          </CardTitle>
+          <CardDescription className="mt-1">
+            按优先级排序：数据一致性问题与滞留超 24h 的单优先；1 小时内已换单支付成功的标记为「已重拍」（最多 50 条）
+          </CardDescription>
+        </div>
+        <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={hideRetried}
+            onChange={onToggleHideRetried}
+            className="h-3.5 w-3.5 rounded border-border accent-primary"
+          />
+          隐藏已重拍订单
+        </label>
       </CardHeader>
-      <CardContent className="p-0">
-        <Table>
-          <TableHeader className="bg-muted/50">
-            <TableRow>
-              <TableHead>ID</TableHead>
-              <TableHead>用户</TableHead>
-              <TableHead>渠道</TableHead>
-              <TableHead>状态</TableHead>
-              <TableHead>异常</TableHead>
-              <TableHead className="text-right hidden md:table-cell">金额</TableHead>
-              <TableHead className="text-right hidden lg:table-cell">已创建</TableHead>
-              <TableHead className="text-right">创建时间</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {data.length === 0 ? (
+      <CardContent className="p-0 border-t border-border [&>div]:border-0 [&>div]:rounded-none">
+        {loading ? (
+          <div className="p-4">
+            <TableSkeleton rows={5} columns={7} />
+          </div>
+        ) : data.length === 0 ? (
+          <div className="p-6">
+            <EmptyState
+              icon={ShieldCheck}
+              title={totalLoaded > 0 ? '当前筛选下没有异常订单' : '无异常充值订单'}
+              description={
+                totalLoaded > 0 ? '尝试清除卡片筛选或取消隐藏已重拍订单' : '当前审计窗口内所有订单状态与金额校验均正常'
+              }
+              className="border-none bg-transparent py-6"
+            />
+          </div>
+        ) : (
+          <Table>
+            <TableHeader>
               <TableRow>
-                <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">暂无异常订单</TableCell>
+                <TableHead className="w-[56px]">级别</TableHead>
+                <TableHead className="w-[72px]">ID</TableHead>
+                <TableHead>用户</TableHead>
+                <TableHead>支付方式</TableHead>
+                <TableHead>状态</TableHead>
+                <TableHead>异常原因</TableHead>
+                <TableHead className="text-right hidden md:table-cell">实付金额</TableHead>
+                <TableHead className="text-right hidden lg:table-cell">滞留时长</TableHead>
+                <TableHead className="text-right">创建时间</TableHead>
               </TableRow>
-            ) : data.map(row => (
-              <TableRow key={row.id}>
-                <TableCell className="font-mono text-xs text-muted-foreground">{row.id}</TableCell>
-                <TableCell>
-                  <div className="font-medium">{row.username || '未知用户'}</div>
-                  <div className="text-xs text-muted-foreground">ID {row.user_id}</div>
-                </TableCell>
-                <TableCell>
-                  <div className="text-sm">{row.payment_provider || '未知'}</div>
-                  <div className="text-xs text-muted-foreground">{row.payment_method || '未知'}</div>
-                </TableCell>
-                <TableCell>
-                  <Badge variant={statusVariant(row.status_bucket)}>{statusLabel(row.status_bucket)}</Badge>
-                </TableCell>
-                <TableCell>
-                  <div className="flex flex-wrap gap-1 max-w-[260px]">
-                    {(row.anomaly_reasons || []).map(reason => (
-                      <Badge key={reason} variant="outline" className="font-normal">{reason}</Badge>
-                    ))}
-                  </div>
-                </TableCell>
-                <TableCell className="text-right hidden md:table-cell font-mono">{fmtMoney(row.money)}</TableCell>
-                <TableCell className="text-right hidden lg:table-cell text-sm text-muted-foreground">{row.age_hours.toFixed(1)} 小时</TableCell>
-                <TableCell className="text-right text-sm text-muted-foreground">{fmtTime(row.create_time)}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {data.map((row) => {
+                const sev = SEVERITY_META[row.severity || 'medium'] || SEVERITY_META.medium
+                return (
+                  <TableRow
+                    key={row.id}
+                    className={cn(onOpenOrder && 'cursor-pointer', row.retried_success && 'opacity-70')}
+                    onClick={(e) => {
+                      if (!onOpenOrder || (e.target as HTMLElement).closest('button')) return
+                      onOpenOrder(row)
+                    }}
+                  >
+                    <TableCell>
+                      <span
+                        className={cn(
+                          'inline-flex items-center justify-center rounded border px-1.5 py-px text-[10px] font-semibold',
+                          sev.className
+                        )}
+                      >
+                        {sev.label}
+                      </span>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs text-muted-foreground tabular-nums">#{row.id}</TableCell>
+                    <TableCell>
+                      <button
+                        type="button"
+                        onClick={() => onInspectUser(row.user_id, row.username || undefined)}
+                        className="group flex flex-col text-left"
+                        title="点击查看用户详情抽屉"
+                      >
+                        <span className="inline-flex items-center gap-1 font-medium text-foreground group-hover:text-primary transition-colors">
+                          <span>{row.username || `用户 #${row.user_id}`}</span>
+                          <ArrowUpRight className="h-3 w-3 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
+                        </span>
+                        <span className="text-[11px] font-mono text-muted-foreground tabular-nums">
+                          ID: {row.user_id}
+                        </span>
+                      </button>
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-col items-start gap-1">
+                        <PaymentMethodChip method={row.payment_method} />
+                        <PaymentProviderLabel provider={row.payment_provider} />
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={statusVariant(row.status_bucket || row.status)}>
+                        {statusLabel(row.status_bucket || row.status)}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap gap-1 max-w-[260px]">
+                        {(row.anomaly_reasons || []).map((reason) => (
+                          <Badge key={reason} variant="warning" className="font-normal text-[11px]">
+                            {reason}
+                          </Badge>
+                        ))}
+                        {row.retried_success && (
+                          <Badge
+                            variant="success"
+                            className="font-normal text-[11px] gap-1"
+                            title="该订单创建后 1 小时内，同一用户已有另一笔成功充值"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            已重拍成功
+                          </Badge>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right hidden md:table-cell font-mono tabular-nums">
+                      {fmtMoney(row.money)}
+                    </TableCell>
+                    <TableCell className="text-right hidden lg:table-cell text-xs text-muted-foreground tabular-nums">
+                      {formatDuration(row.age_hours * 3600)}
+                    </TableCell>
+                    <TableCell className="text-right text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+                      {fmtTime(row.create_time)}
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableBody>
+          </Table>
+        )}
       </CardContent>
     </Card>
   )

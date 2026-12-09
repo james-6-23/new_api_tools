@@ -1,8 +1,6 @@
 import { useState, useEffect, useMemo } from 'react'
 import { useAuth } from '../contexts/AuthContext'
-import { Loader2, CheckCircle2, XCircle, Server, AlertCircle, RefreshCw } from 'lucide-react'
-import { Progress } from './ui/progress'
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card'
+import { Loader2, Check, X, Server, AlertCircle, RefreshCw } from 'lucide-react'
 import { Button } from './ui/button'
 import { cn } from '../lib/utils'
 
@@ -34,7 +32,6 @@ export function WarmupScreen({ onReady }: WarmupScreenProps) {
   const apiUrl = import.meta.env.VITE_API_URL || ''
 
   useEffect(() => {
-    let interval: ReturnType<typeof setInterval>
     let mounted = true
 
     const checkStatus = async () => {
@@ -42,44 +39,38 @@ export function WarmupScreen({ onReady }: WarmupScreenProps) {
         const response = await fetch(`${apiUrl}/api/system/warmup-status`, {
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`,
+            Authorization: `Bearer ${token}`,
           },
         })
 
-        // 处理 401 未授权错误 - token 失效，需要重新登录
         if (response.status === 401) {
-          console.warn('Token invalid or expired, logging out...')
-          if (mounted) {
-            logout()
-          }
+          if (mounted) logout()
           return
         }
 
         const data = await response.json()
-
         if (!mounted) return
 
         if (data.success) {
           setStatus(data.data)
-
           if (data.data.status === 'ready') {
             setIsExiting(true)
             setTimeout(() => {
               if (mounted) onReady()
-            }, 1000) // Delay to show completion
+            }, 400)
           }
         } else {
           setError(data.message || '获取预热状态失败')
         }
-      } catch (e) {
+      } catch {
         if (mounted) {
           setError('无法连接到服务器，请检查网络连接')
         }
       }
     }
 
-    checkStatus()
-    interval = setInterval(checkStatus, 1000) // 1s is enough and less taxing
+    void checkStatus()
+    const interval = setInterval(() => void checkStatus(), 1000)
 
     return () => {
       mounted = false
@@ -87,132 +78,105 @@ export function WarmupScreen({ onReady }: WarmupScreenProps) {
     }
   }, [apiUrl, token, onReady, logout])
 
-  // Determine which step is currently "active"
   const activeStepIndex = useMemo(() => {
-    if (!status?.steps) return -1;
-    return status.steps.findIndex(s => s.status === 'pending');
-  }, [status?.steps]);
+    if (!status?.steps) return -1
+    return status.steps.findIndex((s) => s.status === 'pending')
+  }, [status?.steps])
 
-  const getStepIcon = (step: WarmupStep, isActive: boolean) => {
-    if (step.status === 'done') {
-      return <CheckCircle2 className="w-5 h-5 text-green-500" />
-    }
-    if (step.status === 'error') {
-      return <XCircle className="w-5 h-5 text-destructive" />
-    }
-    if (isActive) {
-      return <Loader2 className="w-5 h-5 text-primary animate-spin" />
-    }
-    return <div className="w-5 h-5 rounded-full border-2 border-muted" />
-  }
+  const progress = Math.min(100, Math.max(0, status?.progress ?? 0))
 
   return (
-    <div className={cn(
-      "min-h-screen flex items-center justify-center bg-background/30 backdrop-blur-md p-4 transition-all duration-500",
-      isExiting ? "opacity-0 scale-95" : "opacity-100 scale-100"
-    )}>
-      <Card className="w-full max-w-lg border-border/40 shadow-2xl shadow-primary/5 bg-card/80 backdrop-blur-2xl supports-[backdrop-filter]:bg-background/50 overflow-hidden animate-fade-in-up">
-        <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-primary/20 via-primary to-primary/20" />
-
-        <CardHeader className="text-center pb-6">
-          <div className="mx-auto mb-4 p-4 rounded-full bg-primary/5 ring-1 ring-primary/10 w-fit transition-transform duration-700 ease-in-out hover:rotate-12">
-            {error ? (
-              <AlertCircle className="w-8 h-8 text-destructive" />
-            ) : (
-              <Server className={cn(
-                "w-8 h-8 text-primary",
-                status?.status === 'initializing' && "animate-pulse"
-              )} />
-            )}
-          </div>
-          <CardTitle className="text-2xl font-bold tracking-tight">
-            {error ? '初始化异常' : '系统初始化'}
-          </CardTitle>
-          <CardDescription className="text-base mt-1.5 h-6 font-medium text-foreground/80">
-            {error ? error : (status?.message || '正在建立安全连接...')}
-          </CardDescription>
-        </CardHeader>
-
-        <CardContent className="space-y-8 px-8 pb-10">
-          {error ? (
-            <div className="flex flex-col items-center gap-4">
-              <p className="text-sm text-muted-foreground text-center">
-                初始化过程中遇到问题，这可能是由于网络波动或服务器配置错误导致的。
-              </p>
-              <Button
-                onClick={() => window.location.reload()}
-                className="gap-2"
-              >
-                <RefreshCw className="w-4 h-4" />
-                重试连接
-              </Button>
+    <div
+      className={cn(
+        'min-h-screen flex items-center justify-center bg-background p-4 transition-opacity duration-300',
+        isExiting ? 'opacity-0' : 'opacity-100'
+      )}
+    >
+      <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] dark:shadow-none">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-muted/50">
+              {error ? (
+                <AlertCircle className="w-4 h-4 text-destructive" />
+              ) : (
+                <Server className="w-4 h-4 text-foreground" />
+              )}
             </div>
-          ) : (
-            <>
-              {/* Progress Section */}
-              <div className="space-y-3">
-                <div className="flex justify-between text-xs font-bold text-muted-foreground uppercase tracking-widest">
-                  <span>Initialization Progress</span>
-                  <span className="text-primary">{status?.progress || 0}%</span>
-                </div>
-                <Progress value={status?.progress || 0} className="h-2.5 w-full" />
-              </div>
+            <div>
+              <h2 className="text-sm font-semibold text-foreground">
+                {error ? '系统初始化异常' : '正在准备数据工作台'}
+              </h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {error || status?.message || '正在校验数据库连接与索引缓存...'}
+              </p>
+            </div>
+          </div>
+          {!error && (
+            <span className="font-mono text-xs font-medium tabular-nums text-muted-foreground">
+              {progress}%
+            </span>
+          )}
+        </div>
 
-              {/* Steps List */}
-              {status?.steps && status.steps.length > 0 && (
-                <div className="space-y-3">
-                  {status.steps.map((step, index) => {
-                    const isDone = step.status === 'done';
-                    const isError = step.status === 'error';
-                    const isActive = index === activeStepIndex;
-                    const isPending = !isDone && !isError && !isActive;
+        {error ? (
+          <div className="mt-6 space-y-4">
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              初始化阶段未能与后端完成握手，请检查容器状态或数据库连接后重试。
+            </p>
+            <Button size="sm" onClick={() => window.location.reload()} className="w-full gap-2">
+              <RefreshCw className="w-3.5 h-3.5" />
+              重新连接
+            </Button>
+          </div>
+        ) : (
+          <div className="mt-5 space-y-4">
+            <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+              <div
+                className="h-full bg-foreground transition-all duration-300 ease-out rounded-full"
+                style={{ width: `${progress}%` }}
+              />
+            </div>
 
-                    return (
-                      <div
-                        key={index}
+            {status?.steps && status.steps.length > 0 && (
+              <div className="divide-y divide-border/60 rounded-lg border border-border bg-background/50">
+                {status.steps.map((step, index) => {
+                  const isActive = index === activeStepIndex
+                  return (
+                    <div
+                      key={index}
+                      className="flex items-center justify-between px-3 py-2 text-xs"
+                    >
+                      <span
                         className={cn(
-                          "flex items-center gap-4 p-3.5 rounded-xl border transition-all duration-300",
-                          isActive
-                            ? "bg-primary/5 border-primary/20 shadow-sm translate-x-1"
-                            : "bg-transparent border-transparent",
-                          isPending && "opacity-40"
+                          'truncate',
+                          step.status === 'done'
+                            ? 'text-foreground'
+                            : isActive
+                              ? 'text-foreground font-medium'
+                              : 'text-muted-foreground'
                         )}
                       >
-                        <div className="flex-none">
-                          {getStepIcon(step, isActive)}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <p className={cn(
-                            "text-sm font-semibold truncate transition-colors",
-                            isDone ? "text-muted-foreground" : "text-foreground"
-                          )}>
-                            {step.name}
-                          </p>
-                        </div>
-                        {isError && (
-                          <span className="text-[10px] font-bold uppercase tracking-tighter text-destructive bg-destructive/10 px-2 py-0.5 rounded-md">
-                            Error
-                          </span>
+                        {step.name}
+                      </span>
+                      <span className="shrink-0 ml-3">
+                        {step.status === 'done' ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        ) : step.status === 'error' ? (
+                          <X className="w-3.5 h-3.5 text-destructive" />
+                        ) : isActive ? (
+                          <Loader2 className="w-3.5 h-3.5 text-foreground animate-spin" />
+                        ) : (
+                          <span className="inline-block w-2 h-2 rounded-full bg-border" />
                         )}
-                        {isDone && (
-                          <span className="text-xs font-medium text-green-500/80 flex items-center gap-1">
-                            Ready
-                          </span>
-                        )}
-                        {isActive && (
-                          <span className="text-[10px] font-bold uppercase tracking-tighter text-primary animate-pulse">
-                            Processing
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </>
-          )}
-        </CardContent>
-      </Card>
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

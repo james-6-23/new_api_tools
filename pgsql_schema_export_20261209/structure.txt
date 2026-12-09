@@ -1,0 +1,476 @@
+            table_name            |        column_name         |        data_type         
+----------------------------------+----------------------------+--------------------------
+ abilities                        | group                      | character varying
+ abilities                        | model                      | character varying
+ abilities                        | channel_id                 | bigint
+ abilities                        | enabled                    | boolean
+ abilities                        | priority                   | bigint
+ abilities                        | weight                     | bigint
+ abilities                        | tag                        | text
+ audit_logs                       | id                         | bigint
+ audit_logs                       | event_id                   | character varying
+ audit_logs                       | user_id                    | bigint
+ audit_logs                       | username                   | character varying
+ audit_logs                       | actor_role                 | bigint
+ audit_logs                       | created_at                 | bigint
+ audit_logs                       | category                   | character varying
+ audit_logs                       | action                     | character varying
+ audit_logs                       | token_ref                  | character varying
+ audit_logs                       | auth_method                | character varying
+ audit_logs                       | ip                         | character varying
+ audit_logs                       | user_agent                 | character varying
+ audit_logs                       | method                     | character varying
+ audit_logs                       | route                      | character varying
+ audit_logs                       | status                     | bigint
+ audit_logs                       | success                    | boolean
+ audit_logs                       | request_id                 | character varying
+ audit_logs                       | content                    | text
+ audit_logs                       | other                      | json
+ auth_flows                       | id                         | bigint
+ auth_flows                       | token_hash                 | character
+ auth_flows                       | purpose                    | character varying
+ auth_flows                       | provider                   | character varying
+ auth_flows                       | intent                     | character varying
+ auth_flows                       | user_id                    | bigint
+ auth_flows                       | session_id                 | character varying
+ auth_flows                       | payload                    | text
+ auth_flows                       | created_at                 | timestamp with time zone
+ auth_flows                       | expires_at                 | timestamp with time zone
+ auth_flows                       | consumed_at                | timestamp with time zone
+ authz_roles                      | id                         | bigint
+ authz_roles                      | key                        | character varying
+ authz_roles                      | name                       | character varying
+ authz_roles                      | description                | text
+ authz_roles                      | built_in                   | boolean
+ authz_roles                      | enabled                    | boolean
+ authz_roles                      | sort                       | bigint
+ authz_roles                      | created_at                 | bigint
+ authz_roles                      | updated_at                 | bigint
+ casbin_rule                      | id                         | bigint
+ casbin_rule                      | ptype                      | character varying
+ casbin_rule                      | v0                         | character varying
+ casbin_rule                      | v1                         | character varying
+ casbin_rule                      | v2                         | character varying
+ casbin_rule                      | v3                         | character varying
+ casbin_rule                      | v4                         | character varying
+ casbin_rule                      | v5                         | character varying
+ channels                         | id                         | bigint
+ channels                         | type                       | bigint
+ channels                         | key                        | text
+ channels                         | open_ai_organization       | text
+ channels                         | test_model                 | text
+ channels                         | status                     | bigint
+ channels                         | name                       | text
+ channels                         | weight                     | bigint
+ channels                         | created_time               | bigint
+ channels                         | test_time                  | bigint
+ channels                         | response_time              | bigint
+ channels                         | base_url                   | text
+ channels                         | other                      | text
+ channels                         | balance                    | numeric
+ channels                         | balance_updated_time       | bigint
+ channels                         | models                     | text
+ channels                         | group                      | character varying
+ channels                         | used_quota                 | bigint
+ channels                         | model_mapping              | text
+ channels                         | status_code_mapping        | character varying
+ channels                         | priority                   | bigint
+ channels                         | auto_ban                   | bigint
+ channels                         | other_info                 | text
+ channels                         | tag                        | text
+ channels                         | setting                    | text
+ channels                         | param_override             | text
+ channels                         | header_override            | text
+ channels                         | remark                     | character varying
+ channels                         | channel_info               | json
+ channels                         | settings                   | text
+ checkins                         | id                         | bigint
+ checkins                         | user_id                    | bigint
+ checkins                         | checkin_date               | character varying
+ checkins                         | quota_awarded              | bigint
+ checkins                         | created_at                 | bigint
+ custom_oauth_providers           | id                         | bigint
+ custom_oauth_providers           | name                       | character varying
+ custom_oauth_providers           | slug                       | character varying
+ custom_oauth_providers           | icon                       | character varying
+ custom_oauth_providers           | enabled                    | boolean
+ custom_oauth_providers           | client_id                  | character varying
+ custom_oauth_providers           | client_secret              | character varying
+ custom_oauth_providers           | authorization_endpoint     | character varying
+ custom_oauth_providers           | token_endpoint             | character varying
+ custom_oauth_providers           | user_info_endpoint         | character varying
+ custom_oauth_providers           | scopes                     | character varying
+ custom_oauth_providers           | user_id_field              | character varying
+ custom_oauth_providers           | username_field             | character varying
+ custom_oauth_providers           | display_name_field         | character varying
+ custom_oauth_providers           | email_field                | character varying
+ custom_oauth_providers           | well_known                 | character varying
+ custom_oauth_providers           | auth_style                 | bigint
+ custom_oauth_providers           | access_policy              | text
+ custom_oauth_providers           | access_denied_message      | character varying
+ custom_oauth_providers           | created_at                 | timestamp with time zone
+ custom_oauth_providers           | updated_at                 | timestamp with time zone
+ external_identity_claims         | id                         | bigint
+ external_identity_claims         | provider                   | character varying
+ external_identity_claims         | subject                    | character varying
+ external_identity_claims         | user_id                    | bigint
+ external_identity_claims         | created_at                 | timestamp with time zone
+ login_encryption_keys            | id                         | bigint
+ login_encryption_keys            | slot                       | character varying
+ login_encryption_keys            | private_key_pem            | text
+ logs                             | id                         | bigint
+ logs                             | user_id                    | bigint
+ logs                             | created_at                 | bigint
+ logs                             | type                       | bigint
+ logs                             | content                    | text
+ logs                             | username                   | text
+ logs                             | token_name                 | text
+ logs                             | model_name                 | text
+ logs                             | quota                      | bigint
+ logs                             | prompt_tokens              | bigint
+ logs                             | completion_tokens          | bigint
+ logs                             | use_time                   | bigint
+ logs                             | is_stream                  | boolean
+ logs                             | channel_id                 | bigint
+ logs                             | channel_name               | text
+ logs                             | token_id                   | bigint
+ logs                             | group                      | text
+ logs                             | ip                         | text
+ logs                             | request_id                 | character varying
+ logs                             | upstream_request_id        | character varying
+ logs                             | other                      | text
+ midjourneys                      | id                         | bigint
+ midjourneys                      | code                       | bigint
+ midjourneys                      | user_id                    | bigint
+ midjourneys                      | action                     | character varying
+ midjourneys                      | mj_id                      | text
+ midjourneys                      | prompt                     | text
+ midjourneys                      | prompt_en                  | text
+ midjourneys                      | description                | text
+ midjourneys                      | state                      | text
+ midjourneys                      | submit_time                | bigint
+ midjourneys                      | start_time                 | bigint
+ midjourneys                      | finish_time                | bigint
+ midjourneys                      | image_url                  | text
+ midjourneys                      | video_url                  | text
+ midjourneys                      | video_urls                 | text
+ midjourneys                      | status                     | character varying
+ midjourneys                      | progress                   | character varying
+ midjourneys                      | fail_reason                | text
+ midjourneys                      | channel_id                 | bigint
+ midjourneys                      | quota                      | bigint
+ midjourneys                      | buttons                    | text
+ midjourneys                      | properties                 | text
+ midjourneys                      | token_id                   | bigint
+ midjourneys                      | billing_channel_id         | bigint
+ models                           | id                         | bigint
+ models                           | model_name                 | character varying
+ models                           | description                | text
+ models                           | icon                       | character varying
+ models                           | tags                       | character varying
+ models                           | vendor_id                  | bigint
+ models                           | endpoints                  | text
+ models                           | status                     | bigint
+ models                           | sync_official              | bigint
+ models                           | created_time               | bigint
+ models                           | updated_time               | bigint
+ models                           | deleted_at                 | timestamp with time zone
+ models                           | name_rule                  | bigint
+ options                          | key                        | text
+ options                          | value                      | text
+ passkey_credentials              | id                         | bigint
+ passkey_credentials              | user_id                    | bigint
+ passkey_credentials              | rp_id                      | character varying
+ passkey_credentials              | credential_id              | character varying
+ passkey_credentials              | public_key                 | text
+ passkey_credentials              | attestation_type           | character varying
+ passkey_credentials              | aa_guid                    | character varying
+ passkey_credentials              | sign_count                 | bigint
+ passkey_credentials              | clone_warning              | boolean
+ passkey_credentials              | user_present               | boolean
+ passkey_credentials              | user_verified              | boolean
+ passkey_credentials              | backup_eligible            | boolean
+ passkey_credentials              | backup_state               | boolean
+ passkey_credentials              | transports                 | text
+ passkey_credentials              | attachment                 | character varying
+ passkey_credentials              | last_used_at               | timestamp with time zone
+ passkey_credentials              | created_at                 | timestamp with time zone
+ passkey_credentials              | updated_at                 | timestamp with time zone
+ passkey_credentials              | deleted_at                 | timestamp with time zone
+ perf_metrics                     | id                         | bigint
+ perf_metrics                     | model_name                 | character varying
+ perf_metrics                     | group                      | character varying
+ perf_metrics                     | bucket_ts                  | bigint
+ perf_metrics                     | request_count              | bigint
+ perf_metrics                     | success_count              | bigint
+ perf_metrics                     | total_latency_ms           | bigint
+ perf_metrics                     | ttft_sum_ms                | bigint
+ perf_metrics                     | ttft_count                 | bigint
+ perf_metrics                     | output_tokens              | bigint
+ perf_metrics                     | generation_ms              | bigint
+ prefill_groups                   | id                         | bigint
+ prefill_groups                   | name                       | character varying
+ prefill_groups                   | type                       | character varying
+ prefill_groups                   | items                      | json
+ prefill_groups                   | description                | character varying
+ prefill_groups                   | created_time               | bigint
+ prefill_groups                   | updated_time               | bigint
+ prefill_groups                   | deleted_at                 | timestamp with time zone
+ quota_data                       | id                         | bigint
+ quota_data                       | user_id                    | bigint
+ quota_data                       | username                   | character varying
+ quota_data                       | model_name                 | character varying
+ quota_data                       | created_at                 | bigint
+ quota_data                       | use_group                  | character varying
+ quota_data                       | token_id                   | bigint
+ quota_data                       | channel_id                 | bigint
+ quota_data                       | node_name                  | character varying
+ quota_data                       | token_used                 | bigint
+ quota_data                       | count                      | bigint
+ quota_data                       | quota                      | bigint
+ quota_data                       | cache_read_tokens          | bigint
+ quota_data                       | cache_creation_tokens      | bigint
+ redemptions                      | id                         | bigint
+ redemptions                      | user_id                    | bigint
+ redemptions                      | key                        | character
+ redemptions                      | status                     | bigint
+ redemptions                      | name                       | text
+ redemptions                      | quota                      | bigint
+ redemptions                      | created_time               | bigint
+ redemptions                      | redeemed_time              | bigint
+ redemptions                      | used_user_id               | bigint
+ redemptions                      | deleted_at                 | timestamp with time zone
+ redemptions                      | expired_time               | bigint
+ setups                           | id                         | bigint
+ setups                           | version                    | character varying
+ setups                           | initialized_at             | bigint
+ subscription_orders              | id                         | bigint
+ subscription_orders              | user_id                    | bigint
+ subscription_orders              | plan_id                    | bigint
+ subscription_orders              | money                      | numeric
+ subscription_orders              | trade_no                   | character varying
+ subscription_orders              | payment_method             | character varying
+ subscription_orders              | payment_provider           | character varying
+ subscription_orders              | status                     | text
+ subscription_orders              | create_time                | bigint
+ subscription_orders              | complete_time              | bigint
+ subscription_orders              | provider_payload           | text
+ subscription_plans               | id                         | bigint
+ subscription_plans               | title                      | character varying
+ subscription_plans               | subtitle                   | character varying
+ subscription_plans               | price_amount               | numeric
+ subscription_plans               | currency                   | character varying
+ subscription_plans               | duration_unit              | character varying
+ subscription_plans               | duration_value             | bigint
+ subscription_plans               | custom_seconds             | bigint
+ subscription_plans               | enabled                    | boolean
+ subscription_plans               | sort_order                 | bigint
+ subscription_plans               | allow_balance_pay          | boolean
+ subscription_plans               | allow_wallet_overflow      | boolean
+ subscription_plans               | stripe_price_id            | character varying
+ subscription_plans               | creem_product_id           | character varying
+ subscription_plans               | waffo_pancake_product_id   | character varying
+ subscription_plans               | max_purchase_per_user      | bigint
+ subscription_plans               | upgrade_group              | character varying
+ subscription_plans               | downgrade_group            | character varying
+ subscription_plans               | total_amount               | bigint
+ subscription_plans               | quota_reset_period         | character varying
+ subscription_plans               | quota_reset_custom_seconds | bigint
+ subscription_plans               | created_at                 | bigint
+ subscription_plans               | updated_at                 | bigint
+ subscription_pre_consume_records | id                         | bigint
+ subscription_pre_consume_records | request_id                 | character varying
+ subscription_pre_consume_records | user_id                    | bigint
+ subscription_pre_consume_records | user_subscription_id       | bigint
+ subscription_pre_consume_records | pre_consumed               | bigint
+ subscription_pre_consume_records | status                     | character varying
+ subscription_pre_consume_records | created_at                 | bigint
+ subscription_pre_consume_records | updated_at                 | bigint
+ system_instances                 | node_name                  | character varying
+ system_instances                 | info                       | text
+ system_instances                 | started_at                 | bigint
+ system_instances                 | last_seen_at               | bigint
+ system_instances                 | created_at                 | bigint
+ system_instances                 | updated_at                 | bigint
+ system_task_locks                | type                       | character varying
+ system_task_locks                | task_id                    | character varying
+ system_task_locks                | locked_by                  | character varying
+ system_task_locks                | locked_until               | bigint
+ system_task_locks                | updated_at                 | bigint
+ system_tasks                     | id                         | bigint
+ system_tasks                     | task_id                    | character varying
+ system_tasks                     | type                       | character varying
+ system_tasks                     | status                     | character varying
+ system_tasks                     | active_key                 | character varying
+ system_tasks                     | payload                    | text
+ system_tasks                     | state                      | text
+ system_tasks                     | result                     | text
+ system_tasks                     | error                      | text
+ system_tasks                     | locked_by                  | character varying
+ system_tasks                     | created_at                 | bigint
+ system_tasks                     | updated_at                 | bigint
+ task_plugins                     | id                         | bigint
+ task_plugins                     | key                        | character varying
+ task_plugins                     | api_version                | bigint
+ task_plugins                     | version                    | character varying
+ task_plugins                     | source                     | text
+ task_plugins                     | source_hash                | character varying
+ task_plugins                     | icon                       | text
+ task_plugins                     | enabled                    | boolean
+ task_plugins                     | active                     | boolean
+ task_plugins                     | created_at                 | bigint
+ task_plugins                     | remark                     | text
+ tasks                            | id                         | bigint
+ tasks                            | created_at                 | bigint
+ tasks                            | updated_at                 | bigint
+ tasks                            | task_id                    | character varying
+ tasks                            | platform                   | character varying
+ tasks                            | user_id                    | bigint
+ tasks                            | group                      | character varying
+ tasks                            | channel_id                 | bigint
+ tasks                            | quota                      | bigint
+ tasks                            | action                     | character varying
+ tasks                            | status                     | character varying
+ tasks                            | fail_reason                | text
+ tasks                            | submit_time                | bigint
+ tasks                            | start_time                 | bigint
+ tasks                            | finish_time                | bigint
+ tasks                            | progress                   | character varying
+ tasks                            | properties                 | json
+ tasks                            | private_data               | json
+ tasks                            | data                       | json
+ tokens                           | id                         | bigint
+ tokens                           | user_id                    | bigint
+ tokens                           | key                        | character varying
+ tokens                           | status                     | bigint
+ tokens                           | name                       | text
+ tokens                           | created_time               | bigint
+ tokens                           | accessed_time              | bigint
+ tokens                           | expired_time               | bigint
+ tokens                           | remain_quota               | bigint
+ tokens                           | unlimited_quota            | boolean
+ tokens                           | model_limits_enabled       | boolean
+ tokens                           | model_limits               | text
+ tokens                           | allow_ips                  | text
+ tokens                           | used_quota                 | bigint
+ tokens                           | group                      | text
+ tokens                           | cross_group_retry          | boolean
+ tokens                           | auto_groups                | text
+ tokens                           | deleted_at                 | timestamp with time zone
+ tokens                           | allow_user_quota_query     | boolean
+ top_ups                          | id                         | bigint
+ top_ups                          | user_id                    | bigint
+ top_ups                          | amount                     | bigint
+ top_ups                          | money                      | numeric
+ top_ups                          | trade_no                   | character varying
+ top_ups                          | payment_method             | character varying
+ top_ups                          | payment_provider           | character varying
+ top_ups                          | create_time                | bigint
+ top_ups                          | complete_time              | bigint
+ top_ups                          | status                     | text
+ two_fa_backup_codes              | id                         | bigint
+ two_fa_backup_codes              | user_id                    | bigint
+ two_fa_backup_codes              | code_hash                  | character varying
+ two_fa_backup_codes              | is_used                    | boolean
+ two_fa_backup_codes              | used_at                    | timestamp with time zone
+ two_fa_backup_codes              | created_at                 | timestamp with time zone
+ two_fa_backup_codes              | deleted_at                 | timestamp with time zone
+ two_fas                          | id                         | bigint
+ two_fas                          | user_id                    | bigint
+ two_fas                          | secret                     | character varying
+ two_fas                          | is_enabled                 | boolean
+ two_fas                          | failed_attempts            | bigint
+ two_fas                          | locked_until               | timestamp with time zone
+ two_fas                          | last_used_at               | timestamp with time zone
+ two_fas                          | created_at                 | timestamp with time zone
+ two_fas                          | updated_at                 | timestamp with time zone
+ two_fas                          | deleted_at                 | timestamp with time zone
+ user_access_tokens               | id                         | bigint
+ user_access_tokens               | user_id                    | bigint
+ user_access_tokens               | name                       | character varying
+ user_access_tokens               | token_hash                 | character varying
+ user_access_tokens               | token_hint                 | character varying
+ user_access_tokens               | scopes                     | character varying
+ user_access_tokens               | expires_at                 | bigint
+ user_access_tokens               | last_used_at               | bigint
+ user_access_tokens               | last_used_ip               | character varying
+ user_access_tokens               | created_at                 | bigint
+ user_oauth_bindings              | id                         | bigint
+ user_oauth_bindings              | user_id                    | bigint
+ user_oauth_bindings              | provider_id                | bigint
+ user_oauth_bindings              | provider_user_id           | character varying
+ user_oauth_bindings              | created_at                 | timestamp with time zone
+ user_sessions                    | sid                        | character varying
+ user_sessions                    | user_id                    | bigint
+ user_sessions                    | version                    | bigint
+ user_sessions                    | user_auth_version          | bigint
+ user_sessions                    | status                     | character varying
+ user_sessions                    | refresh_hash               | character
+ user_sessions                    | previous_refresh_hash      | character varying
+ user_sessions                    | previous_valid_until       | bigint
+ user_sessions                    | login_method               | character varying
+ user_sessions                    | ip                         | character varying
+ user_sessions                    | user_agent                 | text
+ user_sessions                    | created_at                 | bigint
+ user_sessions                    | last_active_at             | bigint
+ user_sessions                    | expires_at                 | bigint
+ user_sessions                    | revoked_at                 | bigint
+ user_sessions                    | revoked_reason             | character varying
+ user_subscriptions               | id                         | bigint
+ user_subscriptions               | user_id                    | bigint
+ user_subscriptions               | plan_id                    | bigint
+ user_subscriptions               | amount_total               | bigint
+ user_subscriptions               | amount_used                | bigint
+ user_subscriptions               | start_time                 | bigint
+ user_subscriptions               | end_time                   | bigint
+ user_subscriptions               | status                     | character varying
+ user_subscriptions               | source                     | character varying
+ user_subscriptions               | last_reset_time            | bigint
+ user_subscriptions               | next_reset_time            | bigint
+ user_subscriptions               | upgrade_group              | character varying
+ user_subscriptions               | prev_user_group            | character varying
+ user_subscriptions               | downgrade_group            | character varying
+ user_subscriptions               | allow_wallet_overflow      | boolean
+ user_subscriptions               | created_at                 | bigint
+ user_subscriptions               | updated_at                 | bigint
+ users                            | id                         | bigint
+ users                            | username                   | text
+ users                            | password                   | text
+ users                            | display_name               | text
+ users                            | role                       | bigint
+ users                            | status                     | bigint
+ users                            | email                      | text
+ users                            | github_id                  | text
+ users                            | discord_id                 | text
+ users                            | oidc_id                    | text
+ users                            | wechat_id                  | text
+ users                            | telegram_id                | text
+ users                            | access_token               | character
+ users                            | access_token_created_at    | bigint
+ users                            | quota                      | bigint
+ users                            | used_quota                 | bigint
+ users                            | request_count              | bigint
+ users                            | group                      | character varying
+ users                            | aff_code                   | character varying
+ users                            | aff_count                  | bigint
+ users                            | aff_quota                  | bigint
+ users                            | aff_history                | bigint
+ users                            | inviter_id                 | bigint
+ users                            | deleted_at                 | timestamp with time zone
+ users                            | linux_do_id                | text
+ users                            | setting                    | text
+ users                            | remark                     | character varying
+ users                            | stripe_customer            | character varying
+ users                            | created_at                 | bigint
+ users                            | last_login_at              | bigint
+ users                            | auth_version               | bigint
+ vendors                          | id                         | bigint
+ vendors                          | name                       | character varying
+ vendors                          | description                | text
+ vendors                          | icon                       | character varying
+ vendors                          | status                     | bigint
+ vendors                          | created_time               | bigint
+ vendors                          | updated_time               | bigint
+ vendors                          | deleted_at                 | timestamp with time zone
+(472 rows)
+

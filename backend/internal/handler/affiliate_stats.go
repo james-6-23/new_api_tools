@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/new-api-tools/backend/internal/models"
 	"github.com/new-api-tools/backend/internal/service"
+	"github.com/new-api-tools/backend/internal/util"
 )
 
 // RegisterAffiliateStatsRoutes 挂载邀请返利统计相关接口。
@@ -40,6 +42,10 @@ func ListAffiliateStats(c *gin.Context) {
 	params := parseAffiliateParams(c)
 	result, err := service.ListAffiliateStats(params)
 	if err != nil {
+		if errors.Is(err, util.ErrInvalidDateFilter) {
+			c.JSON(http.StatusBadRequest, models.ErrorResp("INVALID_DATE_RANGE", err.Error(), ""))
+			return
+		}
 		c.JSON(http.StatusInternalServerError, models.ErrorResp("QUERY_ERROR", err.Error(), ""))
 		return
 	}
@@ -54,6 +60,10 @@ func GetAffiliateStatsSummary(c *gin.Context) {
 	params := parseAffiliateParams(c)
 	summary, err := service.GetAffiliateStatsSummary(params)
 	if err != nil {
+		if errors.Is(err, util.ErrInvalidDateFilter) {
+			c.JSON(http.StatusBadRequest, models.ErrorResp("INVALID_DATE_RANGE", err.Error(), ""))
+			return
+		}
 		c.JSON(http.StatusInternalServerError, models.ErrorResp("QUERY_ERROR", err.Error(), ""))
 		return
 	}

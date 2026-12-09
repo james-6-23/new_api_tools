@@ -1,13 +1,38 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useAuth } from '../contexts/AuthContext'
+import { useInspector } from '../contexts/InspectorContext'
 import { useToast } from './Toast'
-import { TrendChart } from './TrendChart'
-import { Users, Key, Server, Box, Ticket, Zap, Crown, Loader2, RefreshCw, Activity, BarChart3, Clock, Database, Timer, ChevronDown, Hash, ArrowDownToLine, ArrowUpFromLine } from 'lucide-react'
+import { TrendChart, DailyTrend } from './TrendChart'
+import { StatCard } from './StatCard'
+import {
+  Users,
+  Key,
+  Server,
+  Box,
+  Ticket,
+  Loader2,
+  RefreshCw,
+  Activity,
+  Database,
+  Timer,
+  ChevronDown,
+  ArrowUpRight,
+  User,
+  Crown,
+  Sparkles,
+  Zap,
+  Cpu,
+} from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card'
 import { Button } from './ui/button'
+import { Badge } from './ui/badge'
+import { Skeleton } from './ui/skeleton'
+import { PageHeader, EmptyState } from './ui/page-shell'
+import { TabType } from '../lib/navigation'
 import { cn } from '../lib/utils'
 
-type RefreshInterval = 0 | 30 | 60 | 120 | 300 // 秒，0表示关闭
+type RefreshInterval = 0 | 30 | 60 | 120 | 300
+type PeriodType = '24h' | '3d' | '7d' | '14d'
 
 interface SystemOverview {
   total_users: number
@@ -28,6 +53,10 @@ interface UsageStatistics {
   total_prompt_tokens: number
   total_completion_tokens: number
   average_response_time: number
+  cache_supported?: boolean
+  cache_read_tokens?: number
+  cache_creation_tokens?: number
+  cache_hit_rate?: number
 }
 
 interface ModelUsage {
@@ -38,17 +67,21 @@ interface ModelUsage {
   completion_tokens: number
 }
 
-interface DailyTrend {
-  date?: string
-  hour?: string
+interface TopUserItem {
+  user_id: number
+  username: string
   request_count: number
   quota_used: number
-  unique_users?: number
 }
 
-interface AnalyticsSummary {
-  request_king: { user_id: number; username: string; request_count: number } | null
-  quota_king: { user_id: number; username: string; quota_used: number } | null
+interface NodeHeartbeat {
+  node_name: string
+  status: 'online' | 'stale'
+  is_master: boolean
+  version: string
+  cpu_percent: number | null
+  memory_percent: number | null
+  heartbeat_age_sec: number
 }
 
 interface SystemInfo {
@@ -76,16 +109,48 @@ interface RefreshEstimate {
   warning?: string
 }
 
-type PeriodType = '24h' | '3d' | '7d' | '14d'
+interface DashboardProps {
+  onNavigate?: (tab: TabType) => void
+}
 
-export function Dashboard() {
+const MODEL_BAR_GRADIENTS = [
+  'from-indigo-500 to-blue-500',
+  'from-violet-500 to-purple-500',
+  'from-sky-500 to-cyan-500',
+  'from-emerald-500 to-teal-500',
+  'from-amber-500 to-orange-500',
+  'from-rose-500 to-pink-500',
+  'from-blue-500 to-indigo-400',
+  'from-teal-500 to-emerald-400',
+]
+
+const AVATAR_GRADIENTS = [
+  'from-indigo-500 to-violet-600',
+  'from-sky-500 to-blue-600',
+  'from-emerald-500 to-teal-600',
+  'from-violet-500 to-fuchsia-600',
+  'from-amber-500 to-orange-600',
+  'from-rose-500 to-pink-600',
+]
+
+export function Dashboard({ onNavigate }: DashboardProps) {
   const { token } = useAuth()
+  const { inspectUser } = useInspector()
   const { showToast } = useToast()
+
   const [overview, setOverview] = useState<SystemOverview | null>(null)
   const [usage, setUsage] = useState<UsageStatistics | null>(null)
   const [models, setModels] = useState<ModelUsage[]>([])
   const [dailyTrends, setDailyTrends] = useState<DailyTrend[]>([])
-  const [analyticsSummary, setAnalyticsSummary] = useState<AnalyticsSummary | null>(null)
+  const [topUsers, setTopUsers] = useState<TopUserItem[]>([])
+  const [topUserSort, setTopUserSort] = useState<'quota' | 'requests'>('quota')
+  const [nodesInfo, setNodesInfo] = useState<{
+    supported: boolean
+    online_nodes: number
+    total_nodes: number
+    items: NodeHeartbeat[]
+  } | null>(null)
+
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [period, setPeriod] = useState<PeriodType>('24h')
@@ -104,11 +169,8 @@ export function Dashboard() {
   const [lastRefreshTime, setLastRefreshTime] = useState<Date | null>(null)
   const [showIntervalDropdown, setShowIntervalDropdown] = useState(false)
   const dropdownRef = useRef<HTMLDivElement>(null)
+  const handleRefreshRef = useRef<() => void>(() => {})
 
-  // Ref to always call the latest handleRefresh from timer
-  const handleRefreshRef = useRef<() => void>(() => { })
-
-  // 大型系统刷新提示相关状态
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null)
   const [refreshEstimate, setRefreshEstimate] = useState<RefreshEstimate | null>(null)
   const [showRefreshConfirm, setShowRefreshConfirm] = useState(false)
@@ -116,167 +178,162 @@ export function Dashboard() {
 
   const apiUrl = import.meta.env.VITE_API_URL || ''
   const requestTimeoutMs = 30_000
-  const getAuthHeaders = useCallback(() => ({
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${token}`,
-  }), [token])
+  const getAuthHeaders = useCallback(
+    () => ({
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    }),
+    [token]
+  )
 
-  const fetchOverview = useCallback(async (noCache = false, signal?: AbortSignal): Promise<boolean> => {
-    try {
-      const cacheParam = noCache ? '&no_cache=true' : ''
-      const response = await fetch(
-        `${apiUrl}/api/dashboard/overview?period=${period}${cacheParam}`,
-        { headers: getAuthHeaders(), signal },
-      )
-      const data = await response.json()
-      if (data.success) setOverview(data.data)
-      return true
-    } catch (error) { console.error('Failed to fetch overview:', error) }
-    return false
-  }, [apiUrl, getAuthHeaders, period])
-
-  const fetchUsage = useCallback(async (noCache = false, signal?: AbortSignal): Promise<boolean> => {
-    try {
-      const cacheParam = noCache ? '&no_cache=true' : ''
-      const response = await fetch(
-        `${apiUrl}/api/dashboard/usage?period=${period}${cacheParam}`,
-        { headers: getAuthHeaders(), signal },
-      )
-      const data = await response.json()
-      if (data.success) setUsage(data.data)
-      return true
-    } catch (error) { console.error('Failed to fetch usage:', error) }
-    return false
-  }, [apiUrl, getAuthHeaders, period])
-
-  const fetchModels = useCallback(async (noCache = false, signal?: AbortSignal): Promise<boolean> => {
-    try {
-      const cacheParam = noCache ? '&no_cache=true' : ''
-      const response = await fetch(
-        `${apiUrl}/api/dashboard/models?period=${period}&limit=8${cacheParam}`,
-        { headers: getAuthHeaders(), signal },
-      )
-      const data = await response.json()
-      if (data.success) setModels(data.data ?? [])
-      return true
-    } catch (error) { console.error('Failed to fetch models:', error) }
-    return false
-  }, [apiUrl, getAuthHeaders, period])
-
-  const fetchTrends = useCallback(async (noCache = false, signal?: AbortSignal): Promise<boolean> => {
-    try {
-      const cacheParam = noCache ? '&no_cache=true' : ''
-      let response
-      if (period === '24h') {
-        // 24小时使用小时级数据
-        response = await fetch(
-          `${apiUrl}/api/dashboard/trends/hourly?hours=24${cacheParam}`,
-          { headers: getAuthHeaders(), signal },
+  const fetchOverview = useCallback(
+    async (noCache = false, signal?: AbortSignal): Promise<boolean> => {
+      try {
+        const cacheParam = noCache ? '&no_cache=true' : ''
+        const response = await fetch(
+          `${apiUrl}/api/dashboard/overview?period=${period}${cacheParam}`,
+          { headers: getAuthHeaders(), signal }
         )
-      } else {
-        const days = period === '3d' ? 3 : period === '7d' ? 7 : 14
-        response = await fetch(
-          `${apiUrl}/api/dashboard/trends/daily?days=${days}${cacheParam}`,
-          { headers: getAuthHeaders(), signal },
+        const data = await response.json()
+        if (data.success) setOverview(data.data)
+        return true
+      } catch (error) {
+        console.error('Failed to fetch overview:', error)
+      }
+      return false
+    },
+    [apiUrl, getAuthHeaders, period]
+  )
+
+  const fetchUsage = useCallback(
+    async (noCache = false, signal?: AbortSignal): Promise<boolean> => {
+      try {
+        const cacheParam = noCache ? '&no_cache=true' : ''
+        const response = await fetch(
+          `${apiUrl}/api/dashboard/usage?period=${period}${cacheParam}`,
+          { headers: getAuthHeaders(), signal }
         )
+        const data = await response.json()
+        if (data.success) setUsage(data.data)
+        return true
+      } catch (error) {
+        console.error('Failed to fetch usage:', error)
       }
-      const data = await response.json()
-      if (data.success) setDailyTrends(data.data ?? [])
-      return true
-    } catch (error) { console.error('Failed to fetch trends:', error) }
-    return false
-  }, [apiUrl, getAuthHeaders, period])
+      return false
+    },
+    [apiUrl, getAuthHeaders, period]
+  )
 
-  const fetchAnalyticsSummary = useCallback(async (noCache = false, signal?: AbortSignal): Promise<boolean> => {
-    try {
-      const cacheParam = noCache ? '&no_cache=true' : ''
-      const response = await fetch(
-        `${apiUrl}/api/dashboard/top-users?period=${period}&limit=10${cacheParam}`,
-        { headers: getAuthHeaders(), signal },
-      )
-      const data = await response.json()
-
-      if (data.success && Array.isArray(data.data) && data.data.length > 0) {
-        const sortedByRequest = [...data.data].sort((a: any, b: any) => b.request_count - a.request_count)
-        const sortedByQuota = [...data.data].sort((a: any, b: any) => b.quota_used - a.quota_used)
-
-        setAnalyticsSummary({
-          request_king: sortedByRequest.length > 0 ? {
-            user_id: sortedByRequest[0].user_id,
-            username: sortedByRequest[0].username,
-            request_count: sortedByRequest[0].request_count,
-          } : null,
-          quota_king: sortedByQuota.length > 0 ? {
-            user_id: sortedByQuota[0].user_id,
-            username: sortedByQuota[0].username,
-            quota_used: sortedByQuota[0].quota_used,
-          } : null,
-        })
-      } else {
-        setAnalyticsSummary(null)
+  const fetchModels = useCallback(
+    async (noCache = false, signal?: AbortSignal): Promise<boolean> => {
+      try {
+        const cacheParam = noCache ? '&no_cache=true' : ''
+        const response = await fetch(
+          `${apiUrl}/api/dashboard/models?period=${period}&limit=8${cacheParam}`,
+          { headers: getAuthHeaders(), signal }
+        )
+        const data = await response.json()
+        if (data.success) setModels(data.data ?? [])
+        return true
+      } catch (error) {
+        console.error('Failed to fetch models:', error)
       }
-      return true
-    } catch (error) { console.error('Failed to fetch analytics summary:', error) }
-    return false
-  }, [apiUrl, getAuthHeaders, period])
+      return false
+    },
+    [apiUrl, getAuthHeaders, period]
+  )
 
-  const fetchAll = useCallback(async (noCache = false, signal?: AbortSignal): Promise<boolean> => {
-    const results = await Promise.all([
-      fetchOverview(noCache, signal),
-      fetchUsage(noCache, signal),
-      fetchModels(noCache, signal),
-      fetchTrends(noCache, signal),
-      fetchAnalyticsSummary(noCache, signal),
-    ])
-    return results.every(Boolean)
-  }, [fetchOverview, fetchUsage, fetchModels, fetchTrends, fetchAnalyticsSummary])
+  const fetchTrends = useCallback(
+    async (noCache = false, signal?: AbortSignal): Promise<boolean> => {
+      try {
+        const cacheParam = noCache ? '&no_cache=true' : ''
+        const url =
+          period === '24h'
+            ? `${apiUrl}/api/dashboard/trends/hourly?hours=24${cacheParam}`
+            : `${apiUrl}/api/dashboard/trends/daily?days=${
+                period === '3d' ? 3 : period === '7d' ? 7 : 14
+              }${cacheParam}`
+        const response = await fetch(url, { headers: getAuthHeaders(), signal })
+        const data = await response.json()
+        if (data.success) setDailyTrends(data.data ?? [])
+        return true
+      } catch (error) {
+        console.error('Failed to fetch trends:', error)
+      }
+      return false
+    },
+    [apiUrl, getAuthHeaders, period]
+  )
 
-  const refreshAll = useCallback(async (signal?: AbortSignal): Promise<boolean> => {
-    const results = await Promise.all([
-      fetchOverview(true, signal),
-      fetchUsage(true, signal),
-      fetchModels(true, signal),
-      fetchTrends(true, signal),
-      fetchAnalyticsSummary(true, signal),
-    ])
-    return results.every(Boolean)
-  }, [fetchOverview, fetchUsage, fetchModels, fetchTrends, fetchAnalyticsSummary])
+  const fetchTopUsers = useCallback(
+    async (noCache = false, signal?: AbortSignal): Promise<boolean> => {
+      try {
+        const cacheParam = noCache ? '&no_cache=true' : ''
+        const response = await fetch(
+          `${apiUrl}/api/dashboard/top-users?period=${period}&limit=10${cacheParam}`,
+          { headers: getAuthHeaders(), signal }
+        )
+        const data = await response.json()
+        if (data.success && Array.isArray(data.data)) {
+          setTopUsers(data.data)
+        } else {
+          setTopUsers([])
+        }
+        return true
+      } catch (error) {
+        console.error('Failed to fetch top users:', error)
+      }
+      return false
+    },
+    [apiUrl, getAuthHeaders, period]
+  )
 
-  // 获取系统规模信息（仅首次加载）
+  const fetchAll = useCallback(
+    async (noCache = false, signal?: AbortSignal): Promise<boolean> => {
+      const results = await Promise.all([
+        fetchOverview(noCache, signal),
+        fetchUsage(noCache, signal),
+        fetchModels(noCache, signal),
+        fetchTrends(noCache, signal),
+        fetchTopUsers(noCache, signal),
+      ])
+      return results.every(Boolean)
+    },
+    [fetchOverview, fetchUsage, fetchModels, fetchTrends, fetchTopUsers]
+  )
+
   const fetchSystemInfo = useCallback(async () => {
     try {
-      const response = await fetch(
-        `${apiUrl}/api/dashboard/system-info`,
-        { headers: getAuthHeaders() },
-      )
-      const data = await response.json()
-      if (data.success) {
-        setSystemInfo(data.data)
-      }
+      const [scaleRes, instRes] = await Promise.all([
+        fetch(`${apiUrl}/api/dashboard/system-info`, { headers: getAuthHeaders() }).then((r) =>
+          r.json()
+        ),
+        fetch(`${apiUrl}/api/observability/instances`, { headers: getAuthHeaders() })
+          .then((r) => r.json())
+          .catch(() => null),
+      ])
+      if (scaleRes?.success) setSystemInfo(scaleRes.data)
+      if (instRes?.success) setNodesInfo(instRes.data)
     } catch (error) {
       console.error('Failed to fetch system info:', error)
     }
   }, [apiUrl, getAuthHeaders])
 
-  // 获取刷新预估信息
   const fetchRefreshEstimate = useCallback(async () => {
     try {
       const response = await fetch(
         `${apiUrl}/api/dashboard/refresh-estimate?period=${period}`,
-        { headers: getAuthHeaders() },
+        { headers: getAuthHeaders() }
       )
       const data = await response.json()
-      if (data.success) {
-        setRefreshEstimate(data.data)
-      }
+      if (data.success) setRefreshEstimate(data.data)
     } catch (error) {
       console.error('Failed to fetch refresh estimate:', error)
     }
   }, [apiUrl, getAuthHeaders, period])
 
-  // 首次加载时获取系统信息
   useEffect(() => {
-    fetchSystemInfo()
+    void fetchSystemInfo()
   }, [fetchSystemInfo])
 
   useEffect(() => {
@@ -299,7 +356,7 @@ export function Dashboard() {
         if (mounted) setLoading(false)
       }
     }
-    loadData()
+    void loadData()
 
     return () => {
       mounted = false
@@ -328,36 +385,30 @@ export function Dashboard() {
   }
 
   const handleRefresh = async () => {
-    // 大型系统：先获取预估信息并显示确认
     if (systemInfo?.is_large_system && !showRefreshConfirm) {
       await fetchRefreshEstimate()
       setShowRefreshConfirm(true)
       return
     }
 
-    // 关闭确认对话框
     setShowRefreshConfirm(false)
     setRefreshing(true)
     setLoadError(null)
 
-    // 大型系统显示进度
     if (systemInfo?.is_large_system) {
-      setRefreshProgress('正在刷新数据...')
+      setRefreshProgress('正在强制刷新缓存...')
     }
 
     const controller = new AbortController()
-    // 大型系统给更长的超时时间
     const timeout = systemInfo?.is_large_system ? 60_000 : requestTimeoutMs
     const timeoutId = window.setTimeout(() => controller.abort(), timeout)
 
     try {
-      const ok = await refreshAll(controller.signal)
+      const ok = await fetchAll(true, controller.signal)
       if (ok && !controller.signal.aborted) {
-        showToast('success', '数据已刷新')
+        showToast('success', '仪表盘数据已刷新')
         setLastRefreshTime(new Date())
-        if (refreshInterval > 0) {
-          setCountdown(refreshInterval)
-        }
+        if (refreshInterval > 0) setCountdown(refreshInterval)
       } else {
         showToast('error', '刷新失败，请稍后再试')
         setLoadError('刷新失败，请稍后再试（可能是数据库负载过高）')
@@ -370,18 +421,10 @@ export function Dashboard() {
     }
   }
 
-  // Keep ref in sync with latest handleRefresh
   useEffect(() => {
     handleRefreshRef.current = handleRefresh
   })
 
-  // 取消刷新确认
-  const handleCancelRefresh = () => {
-    setShowRefreshConfirm(false)
-    setRefreshEstimate(null)
-  }
-
-  // 点击外部关闭下拉菜单
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
@@ -392,7 +435,6 @@ export function Dashboard() {
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  // 自动刷新倒计时 - 使用 ref 避免过期闭包
   useEffect(() => {
     if (refreshInterval === 0) {
       setCountdown(0)
@@ -400,9 +442,8 @@ export function Dashboard() {
     }
 
     const timer = setInterval(() => {
-      setCountdown(prev => {
+      setCountdown((prev) => {
         if (prev <= 1) {
-          // 通过 ref 调用最新的 handleRefresh，确保使用当前 period
           handleRefreshRef.current()
           return refreshInterval
         }
@@ -413,13 +454,12 @@ export function Dashboard() {
     return () => clearInterval(timer)
   }, [refreshInterval])
 
-  // 设置刷新间隔时初始化倒计时
   const handleSetRefreshInterval = (interval: RefreshInterval) => {
     setRefreshInterval(interval)
     if (interval > 0) {
       setCountdown(interval)
       localStorage.setItem(DASHBOARD_REFRESH_KEY, interval.toString())
-      showToast('success', `自动刷新已设置为 ${getIntervalLabel(interval)}`)
+      showToast('success', `自动刷新已设为 ${getIntervalLabel(interval)}`)
     } else {
       localStorage.removeItem(DASHBOARD_REFRESH_KEY)
       showToast('info', '自动刷新已关闭')
@@ -433,97 +473,123 @@ export function Dashboard() {
     return mins > 0 ? `${mins}:${secs.toString().padStart(2, '0')}` : `${secs}s`
   }
 
-  const formatLastRefreshTime = (date: Date | null) => {
-    if (!date) return '从未'
-    return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-  }
-
   const getIntervalLabel = (interval: RefreshInterval) => {
     switch (interval) {
-      case 0: return '关闭'
-      case 30: return '30秒'
-      case 60: return '1分钟'
-      case 120: return '2分钟'
-      case 300: return '5分钟'
-      default: return '关闭'
+      case 30:
+        return '30 秒'
+      case 60:
+        return '1 分钟'
+      case 120:
+        return '2 分钟'
+      case 300:
+        return '5 分钟'
+      default:
+        return '关闭'
     }
   }
 
-  const formatQuota = (quota: number) => `$${(quota / 500000).toFixed(2)}`
-  const formatNumber = (num: number) => {
-    return num.toLocaleString('zh-CN')
+  const formatQuota = (quota: number) => `$${((quota || 0) / 500000).toFixed(2)}`
+  const formatCompactTokens = (n: number) => {
+    if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+    if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`
+    return n.toLocaleString('zh-CN')
   }
-  const getMaxValue = (data: number[]) => Math.max(...data, 1)
-  const getPeriodLabel = () => period === '24h' ? '24小时' : period === '3d' ? '3天' : period === '7d' ? '7天' : '14天'
+  const getPeriodLabel = () =>
+    period === '24h' ? '24小时' : period === '3d' ? '3天' : period === '7d' ? '7天' : '14天'
 
-  if (loading) {
-    return (
-      <div className="flex justify-center items-center py-40">
-        <Loader2 className="h-12 w-12 animate-spin text-primary" />
-      </div>
+  const sortedTopUsers = useMemo(() => {
+    const copy = [...topUsers]
+    copy.sort((a, b) =>
+      topUserSort === 'quota'
+        ? (b.quota_used || 0) - (a.quota_used || 0)
+        : (b.request_count || 0) - (a.request_count || 0)
     )
-  }
+    return copy.slice(0, 8)
+  }, [topUsers, topUserSort])
 
-  if (loadError) {
+  const totalPromptTokens = Number(usage?.total_prompt_tokens || 0)
+  const totalCompletionTokens = Number(usage?.total_completion_tokens || 0)
+  const totalTokens = totalPromptTokens + totalCompletionTokens
+  const totalModelRequests = useMemo(
+    () => models.reduce((acc, m) => acc + Number(m.request_count || 0), 0),
+    [models]
+  )
+  const maxModelRequests = useMemo(
+    () => Math.max(...models.map((m) => Number(m.request_count || 0)), 1),
+    [models]
+  )
+
+  if (loadError && !overview) {
     return (
-      <div className="flex flex-col items-center justify-center py-40 gap-4">
-        <p className="text-sm text-muted-foreground text-center max-w-md">{loadError}</p>
-        <Button variant="outline" onClick={handleRetry} disabled={refreshing}>
-          <RefreshCw className={cn("h-4 w-4 mr-2", refreshing && "animate-spin")} />
-          {refreshing ? '重试中...' : '重试'}
-        </Button>
+      <div className="py-24">
+        <EmptyState
+          icon={Activity}
+          title="仪表盘加载异常"
+          description={loadError}
+          action={
+            <Button variant="outline" size="sm" onClick={handleRetry} disabled={refreshing}>
+              <RefreshCw className={cn('h-3.5 w-3.5 mr-1.5', refreshing && 'animate-spin')} />
+              {refreshing ? '重试中...' : '重新加载'}
+            </Button>
+          }
+        />
       </div>
     )
   }
 
   return (
-    <div className="space-y-8 animate-in fade-in duration-500">
-      {/* 大型系统刷新确认对话框 */}
+    <div className="space-y-6">
+      {/* Large-system refresh confirmation modal */}
       {showRefreshConfirm && refreshEstimate?.show_estimate && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-background border rounded-lg shadow-lg p-6 max-w-md mx-4 animate-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-[2px] flex items-center justify-center z-50">
+          <div className="elevated-card border border-border rounded-2xl p-6 max-w-md w-full mx-4">
             <div className="flex items-center gap-3 mb-4">
-              <div className="h-10 w-10 rounded-full bg-yellow-100 dark:bg-yellow-900/30 flex items-center justify-center">
-                <Database className="h-5 w-5 text-yellow-600 dark:text-yellow-400" />
+              <div className="h-10 w-10 rounded-xl border border-amber-500/25 bg-amber-500/15 flex items-center justify-center">
+                <Database className="h-5 w-5 text-amber-600 dark:text-amber-300" />
               </div>
               <div>
-                <h3 className="font-semibold">确认刷新数据</h3>
-                <p className="text-sm text-muted-foreground">{refreshEstimate.scale === 'large' ? '大型系统' : '超大型系统'}</p>
+                <h3 className="text-sm font-semibold">确认穿透缓存刷新</h3>
+                <p className="text-xs text-muted-foreground">
+                  {refreshEstimate.scale === 'large' ? '大型数据规模' : '超大型数据规模'}
+                </p>
               </div>
             </div>
 
-            <div className="space-y-3 mb-6">
-              <div className="bg-muted/50 rounded-lg p-4 space-y-2">
-                <div className="flex justify-between text-sm">
+            <div className="space-y-2.5 mb-5">
+              <div className="rounded-xl border border-border bg-muted/40 p-3.5 space-y-1.5 text-xs">
+                <div className="flex justify-between">
                   <span className="text-muted-foreground">预计扫描日志</span>
-                  <span className="font-medium">{refreshEstimate.estimated_logs_formatted} 条</span>
+                  <span className="font-semibold tabular-nums">
+                    {refreshEstimate.estimated_logs_formatted} 条
+                  </span>
                 </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground">预计耗时</span>
-                  <span className="font-medium">{refreshEstimate.estimated_time_formatted}</span>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">预计查询耗时</span>
+                  <span className="font-semibold tabular-nums">
+                    {refreshEstimate.estimated_time_formatted}
+                  </span>
                 </div>
               </div>
-
               {refreshEstimate.warning && (
-                <p className="text-xs text-yellow-600 dark:text-yellow-400 flex items-center gap-1">
-                  <Activity className="h-3 w-3" />
+                <p className="text-xs text-amber-600 dark:text-amber-300">
                   {refreshEstimate.warning}
                 </p>
               )}
             </div>
 
-            <div className="flex gap-3">
+            <div className="flex justify-end gap-2">
               <Button
                 variant="outline"
-                className="flex-1"
-                onClick={handleCancelRefresh}
+                size="sm"
+                onClick={() => {
+                  setShowRefreshConfirm(false)
+                  setRefreshEstimate(null)
+                }}
               >
                 取消
               </Button>
-              <Button
-                className="flex-1"
-                onClick={handleRefresh}
-              >
+              <Button size="sm" onClick={handleRefresh}>
                 确认刷新
               </Button>
             </div>
@@ -531,420 +597,565 @@ export function Dashboard() {
         </div>
       )}
 
-      {/* 大型系统刷新进度覆盖层 */}
+      {/* Large-system refresh progress overlay */}
       {refreshing && refreshProgress && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-background border rounded-lg shadow-lg p-8 max-w-sm mx-4 animate-in zoom-in-95 duration-200">
-            <div className="flex flex-col items-center gap-4">
-              <Loader2 className="h-12 w-12 animate-spin text-primary" />
-              <div className="text-center">
-                <p className="font-medium">{refreshProgress}</p>
-                <p className="text-sm text-muted-foreground mt-1">
-                  正在查询 {refreshEstimate?.estimated_logs_formatted || '大量'} 条日志数据
-                </p>
-                <p className="text-xs text-muted-foreground mt-2">
-                  预计需要 {refreshEstimate?.estimated_time_formatted || '较长时间'}，请耐心等待
-                </p>
-              </div>
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-[2px] flex items-center justify-center z-50">
+          <div className="elevated-card border border-border rounded-2xl p-6 max-w-xs w-full mx-4 text-center space-y-3">
+            <Loader2 className="h-6 w-6 animate-spin text-primary mx-auto" />
+            <div>
+              <p className="text-sm font-semibold">{refreshProgress}</p>
+              <p className="text-xs text-muted-foreground mt-1">
+                正在聚合 {refreshEstimate?.estimated_logs_formatted || '全量'} 条日志数据...
+              </p>
             </div>
           </div>
         </div>
       )}
 
-      {/* Header Actions */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h2 className="text-3xl font-bold tracking-tight">仪表盘</h2>
-          <p className="text-muted-foreground mt-1">系统运行状态与实时数据概览</p>
-        </div>
-        <div className="flex items-center gap-3 flex-wrap">
-          {/* 刷新按钮和自动刷新控制 */}
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing} className="h-9">
-              <RefreshCw className={cn("h-4 w-4 mr-2", refreshing && "animate-spin")} />
-              {refreshing ? '刷新中...' : '刷新'}
-            </Button>
+      {/* ── Page Header ── */}
+      <PageHeader
+        title="全景态势概览"
+        description="实时追踪网关节点健康、模型调用吞吐、Prompt 缓存效率与头部用户消耗"
+        badge={
+          systemInfo?.is_large_system ? (
+            <Badge variant="default" className="text-[11px]">
+              24h 日志 {systemInfo.tips?.logs_24h_formatted || systemInfo.metrics.logs_24h.toLocaleString()}
+            </Badge>
+          ) : undefined
+        }
+        actions={
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* Period Segmented Switch */}
+            <div className="inline-flex items-center rounded-xl border border-border/85 bg-muted/65 p-0.5 h-[34px]">
+              {(['24h', '3d', '7d', '14d'] as PeriodType[]).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => {
+                    setDailyTrends([])
+                    setPeriod(p)
+                  }}
+                  className={cn(
+                    'px-3 h-7 text-xs font-medium rounded-lg transition-all',
+                    period === p
+                      ? 'bg-card text-primary dark:text-indigo-300 font-semibold shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {p === '24h' ? '24小时' : p === '3d' ? '3天' : p === '7d' ? '7天' : '14天'}
+                </button>
+              ))}
+            </div>
 
-            {/* 自动刷新下拉菜单 */}
+            {/* Auto-Refresh Selector */}
             <div className="relative" ref={dropdownRef}>
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => setShowIntervalDropdown(!showIntervalDropdown)}
-                className="h-9 min-w-[100px]"
+                onClick={() => setShowIntervalDropdown((v) => !v)}
+                className="h-[34px] gap-1.5 text-xs"
               >
-                <Timer className="h-4 w-4 mr-2" />
+                <Timer className="h-3.5 w-3.5 text-primary" />
                 {refreshInterval > 0 ? (
-                  <span className="flex items-center gap-1">
-                    <span className="text-primary font-medium">{formatCountdown(countdown)}</span>
+                  <span className="font-mono tabular-nums text-primary font-semibold">
+                    {formatCountdown(countdown)}
                   </span>
                 ) : (
-                  '自动刷新'
+                  <span className="text-muted-foreground">自动刷新</span>
                 )}
-                <ChevronDown className="h-3 w-3 ml-1" />
+                <ChevronDown className="h-3 w-3 text-muted-foreground" />
               </Button>
 
               {showIntervalDropdown && (
-                <div className="absolute right-0 mt-1 w-48 bg-popover border rounded-md shadow-lg z-50">
-                  <div className="p-2 border-b">
-                    <p className="text-xs text-muted-foreground">刷新间隔</p>
+                <div className="elevated-card absolute right-0 mt-1.5 w-44 rounded-xl border border-border z-40 py-1">
+                  <div className="px-3 py-1.5 text-[11px] font-medium text-muted-foreground border-b border-border">
+                    定时刷新频率
                   </div>
-                  <div className="p-1">
-                    {([0, 30, 60, 120, 300] as RefreshInterval[]).map((interval) => (
-                      <button
-                        key={interval}
-                        onClick={() => handleSetRefreshInterval(interval)}
-                        className={cn(
-                          "w-full text-left px-3 py-2 text-sm rounded hover:bg-accent transition-colors",
-                          refreshInterval === interval && "bg-accent text-accent-foreground"
-                        )}
-                      >
-                        {getIntervalLabel(interval)}
-                      </button>
-                    ))}
-                  </div>
+                  {([0, 30, 60, 120, 300] as RefreshInterval[]).map((interval) => (
+                    <button
+                      key={interval}
+                      type="button"
+                      onClick={() => handleSetRefreshInterval(interval)}
+                      className={cn(
+                        'w-full text-left px-3 py-1.5 text-xs hover:bg-accent transition-colors flex items-center justify-between',
+                        refreshInterval === interval &&
+                          'font-semibold text-primary bg-primary/[0.08]'
+                      )}
+                    >
+                      <span>{getIntervalLabel(interval)}</span>
+                      {refreshInterval === interval && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+                      )}
+                    </button>
+                  ))}
                   {lastRefreshTime && (
-                    <div className="p-2 border-t">
-                      <p className="text-xs text-muted-foreground">
-                        上次刷新: {formatLastRefreshTime(lastRefreshTime)}
-                      </p>
+                    <div className="px-3 py-1.5 border-t border-border text-[10px] text-muted-foreground tabular-nums">
+                      上次刷新{' '}
+                      {lastRefreshTime.toLocaleTimeString('zh-CN', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                      })}
                     </div>
                   )}
                 </div>
               )}
             </div>
-          </div>
 
-          {/* 时间范围选择 */}
-          <div className="inline-flex rounded-lg border bg-muted/50 p-1">
-            {(['24h', '3d', '7d', '14d'] as PeriodType[]).map((p) => (
-              <Button
-                key={p}
-                variant={period === p ? 'default' : 'ghost'}
-                size="sm"
-                onClick={() => { setDailyTrends([]); setPeriod(p) }}
-                className="h-7 text-xs px-3"
-              >
-                {p === '24h' ? '24小时' : p === '3d' ? '3天' : p === '7d' ? '7天' : '14天'}
-              </Button>
+            {/* Manual Refresh */}
+            <Button
+              size="sm"
+              onClick={handleRefresh}
+              disabled={refreshing}
+              className="h-[34px] gap-1.5 text-xs"
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
+              刷新数据
+            </Button>
+          </div>
+        }
+      />
+
+      {/* ── Row 1: 5 Jewel-Toned Bento Resource Cards ── */}
+      {loading && !overview ? (
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <Skeleton key={i} className="h-28 rounded-xl" />
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5">
+          <StatCard
+            title="注册用户"
+            value={overview?.total_users || 0}
+            subValue={`${(overview?.active_users || 0).toLocaleString('zh-CN')} 活跃 (${getPeriodLabel()})`}
+            icon={Users}
+            color="indigo"
+            onClick={onNavigate ? () => onNavigate('users') : undefined}
+          />
+          <StatCard
+            title="API 令牌"
+            value={overview?.total_tokens || 0}
+            subValue={`${(overview?.active_tokens || 0).toLocaleString('zh-CN')} 活跃调用`}
+            icon={Key}
+            color="violet"
+            onClick={onNavigate ? () => onNavigate('tokens') : undefined}
+          />
+          <StatCard
+            title="上游渠道"
+            value={overview?.total_channels || 0}
+            subValue={`${overview?.active_channels || 0} 在线 · ${Math.max(0, (overview?.total_channels || 0) - (overview?.active_channels || 0))} 停用`}
+            icon={Server}
+            color={
+              overview && overview.total_channels > 0 && overview.active_channels === 0
+                ? 'rose'
+                : 'emerald'
+            }
+            onClick={onNavigate ? () => onNavigate('channels') : undefined}
+          />
+          <StatCard
+            title="接入模型"
+            value={overview?.total_models || 0}
+            subValue="已激活路由能力"
+            icon={Box}
+            color="sky"
+            onClick={onNavigate ? () => onNavigate('model-status') : undefined}
+          />
+          <StatCard
+            title="兑换码库存"
+            value={overview?.total_redemptions || 0}
+            subValue={`${(overview?.unused_redemptions || 0).toLocaleString('zh-CN')} 张待核销`}
+            icon={Ticket}
+            color="amber"
+            onClick={onNavigate ? () => onNavigate('redemptions') : undefined}
+          />
+        </div>
+      )}
+
+      {/* ── Row 2: Aurora Live Cluster & Traffic Telemetry Banner ── */}
+      {loading && !usage ? (
+        <Skeleton className="h-28 w-full rounded-2xl" />
+      ) : (
+        <div className="elevated-card relative overflow-hidden rounded-2xl border border-primary/20 bg-gradient-to-br from-indigo-500/[0.06] via-card to-sky-500/[0.06] dark:from-indigo-500/[0.12] dark:via-card dark:to-sky-500/[0.08]">
+          <div className="pointer-events-none absolute -left-16 -top-16 h-40 w-40 rounded-full bg-indigo-500/15 blur-3xl" />
+          <div className="pointer-events-none absolute -right-16 -bottom-16 h-40 w-40 rounded-full bg-emerald-500/15 blur-3xl" />
+
+          {/* Top Cluster Heartbeat Strip */}
+          {nodesInfo?.supported && nodesInfo.items.length > 0 && (
+            <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-border/70 px-4 sm:px-5 py-2.5 text-xs bg-background/35">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <span className="inline-flex items-center gap-2 font-semibold text-foreground">
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                  </span>
+                  集群实例 ({nodesInfo.online_nodes}/{nodesInfo.total_nodes} 在线)
+                </span>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  {nodesInfo.items.slice(0, 4).map((n) => (
+                    <span
+                      key={n.node_name}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-border/80 bg-card/85 px-2.5 py-0.5 font-mono text-[11px] shadow-sm"
+                    >
+                      <Cpu className="h-3 w-3 text-indigo-500" />
+                      <span className="font-semibold text-foreground">{n.node_name}</span>
+                      {n.is_master && (
+                        <span className="rounded bg-primary/15 px-1 py-0 text-[9px] font-bold text-primary dark:text-indigo-300">
+                          MASTER
+                        </span>
+                      )}
+                      {n.version && <span className="text-muted-foreground">{n.version}</span>}
+                      {n.cpu_percent !== null && (
+                        <span className="text-sky-600 dark:text-sky-300 tabular-nums">
+                          CPU {n.cpu_percent}%
+                        </span>
+                      )}
+                      {n.memory_percent !== null && (
+                        <span className="text-violet-600 dark:text-violet-300 tabular-nums">
+                          MEM {n.memory_percent}%
+                        </span>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('perf-observability')}
+                  className="inline-flex items-center gap-1 font-medium text-primary dark:text-indigo-300 hover:underline shrink-0 self-end sm:self-auto"
+                >
+                  性能与节点详情
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Traffic & Prompt Cache Metrics Matrix */}
+          <div
+            className={cn(
+              'relative z-10 grid grid-cols-2 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-border/70',
+              usage?.cache_supported ? 'lg:grid-cols-7' : 'lg:grid-cols-6'
+            )}
+          >
+            {[
+              {
+                label: `请求吞吐 (${getPeriodLabel()})`,
+                value: (usage?.total_requests || 0).toLocaleString('zh-CN'),
+                raw: usage?.total_requests,
+                dot: 'bg-indigo-500',
+                tone: 'text-foreground',
+              },
+              {
+                label: '消耗总额度',
+                value: formatQuota(usage?.total_quota_used || 0),
+                dot: 'bg-emerald-500',
+                tone: 'text-emerald-600 dark:text-emerald-300',
+              },
+              {
+                label: '总吞吐 Token',
+                value: formatCompactTokens(totalTokens),
+                raw: totalTokens,
+                dot: 'bg-violet-500',
+                tone: 'text-foreground',
+              },
+              {
+                label: '输入 Prompt',
+                value: formatCompactTokens(totalPromptTokens),
+                raw: totalPromptTokens,
+                dot: 'bg-sky-500',
+                tone: 'text-foreground',
+              },
+              {
+                label: '输出 Completion',
+                value: formatCompactTokens(totalCompletionTokens),
+                raw: totalCompletionTokens,
+                dot: 'bg-teal-500',
+                tone: 'text-foreground',
+              },
+              ...(usage?.cache_supported
+                ? [
+                    {
+                      label: `Prompt 缓存命中 (${usage.cache_hit_rate ?? 0}%)`,
+                      value: formatCompactTokens(Number(usage.cache_read_tokens || 0)),
+                      raw: Number(usage.cache_read_tokens || 0),
+                      dot: 'bg-amber-500',
+                      tone: 'text-amber-600 dark:text-amber-300',
+                    },
+                  ]
+                : []),
+              {
+                label: '平均响应耗时',
+                value: `${(usage?.average_response_time || 0).toFixed(1)} s`,
+                dot: 'bg-rose-500',
+                tone: 'text-foreground',
+              },
+            ].map((cell) => (
+              <div key={cell.label} className="px-4 py-4">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground truncate">
+                  <span className={cn('h-1.5 w-1.5 rounded-full shrink-0', cell.dot)} />
+                  <span className="truncate">{cell.label}</span>
+                </div>
+                <div
+                  className={cn(
+                    'mt-1.5 text-xl font-bold tracking-tight tabular-nums truncate',
+                    cell.tone
+                  )}
+                  title={cell.raw !== undefined ? cell.raw.toLocaleString('zh-CN') : cell.value}
+                >
+                  {cell.value}
+                </div>
+              </div>
             ))}
           </div>
         </div>
-      </div>
+      )}
 
-      {/* System Overview Section */}
-      <section className="space-y-4">
-        <h3 className="text-lg font-semibold flex items-center gap-2">
-          <Database className="w-5 h-5 text-primary" />
-          平台资源
-        </h3>
-        <div className="grid grid-cols-1 xs:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
-          <StatCard
-            title="用户总数"
-            value={overview?.total_users || 0}
-            subValue={`${overview?.active_users || 0} 活跃(${getPeriodLabel()})`}
-            icon={Users}
-            color="blue"
-          />
-          <StatCard
-            title="令牌总数"
-            value={overview?.total_tokens || 0}
-            subValue={`${overview?.active_tokens || 0} 活跃(${getPeriodLabel()})`}
-            icon={Key}
-            color="emerald"
-          />
-          <StatCard
-            title="渠道总数"
-            value={overview?.total_channels || 0}
-            subValue={`${overview?.active_channels || 0} 在线`}
-            icon={Server}
-            color="purple"
-          />
-          <StatCard
-            title="模型数量"
-            value={overview?.total_models || 0}
-            subValue="可用模型"
-            icon={Box}
-            color="orange"
-          />
-          <StatCard
-            title="兑换码"
-            value={overview?.total_redemptions || 0}
-            subValue={`${overview?.unused_redemptions || 0} 未用`}
-            icon={Ticket}
-            color="pink"
+      {/* ── Row 3: Dual-Axis ECharts Trend + Multi-Gradient Top Models Breakdown ── */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+        <div className="lg:col-span-7 xl:col-span-8">
+          <TrendChart
+            data={dailyTrends}
+            period={period}
+            loading={loading}
+            totalRequests={Number(usage?.total_requests || 0)}
           />
         </div>
-      </section>
 
-      {/* Usage Statistics Section */}
-      <section className="space-y-4">
-        <h3 className="text-lg font-semibold flex items-center gap-2">
-          <Activity className="w-5 h-5 text-primary" />
-          流量分析 ({getPeriodLabel()})
-        </h3>
-        <div className="grid grid-cols-1 xs:grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
-          <StatCard
-            title="请求总数"
-            value={formatNumber(usage?.total_requests || 0)}
-            rawValue={usage?.total_requests || 0}
-            icon={BarChart3}
-            color="indigo"
-            variant="compact"
-          />
-          <StatCard
-            title="消耗额度"
-            value={formatQuota(usage?.total_quota_used || 0)}
-            rawValue={usage?.total_quota_used ? usage.total_quota_used / 500000 : 0}
-            icon={Zap}
-            color="amber"
-            variant="compact"
-          />
-          <StatCard
-            title="总 Token"
-            value={formatNumber(Number(usage?.total_prompt_tokens || 0) + Number(usage?.total_completion_tokens || 0))}
-            rawValue={Number(usage?.total_prompt_tokens || 0) + Number(usage?.total_completion_tokens || 0)}
-            icon={Hash}
-            color="purple"
-            variant="compact"
-          />
-          <StatCard
-            title="输入 Token"
-            value={formatNumber(Number(usage?.total_prompt_tokens || 0))}
-            rawValue={Number(usage?.total_prompt_tokens || 0)}
-            icon={ArrowDownToLine}
-            color="cyan"
-            variant="compact"
-          />
-          <StatCard
-            title="输出 Token"
-            value={formatNumber(Number(usage?.total_completion_tokens || 0))}
-            rawValue={Number(usage?.total_completion_tokens || 0)}
-            icon={ArrowUpFromLine}
-            color="teal"
-            variant="compact"
-          />
-          <StatCard
-            title="平均响应"
-            value={`${(usage?.average_response_time || 0).toFixed(3)}ms`}
-            icon={Clock}
-            color="rose"
-            variant="compact"
-          />
-        </div>
-      </section>
-
-
-      {/* Main Charts Area */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-        {/* Daily Trends Chart */}
-        <div className="flex flex-col h-full">
-          <TrendChart data={dailyTrends} period={period} loading={loading} totalRequests={Number(usage?.total_requests || 0)} />
-        </div>
-
-        {/* Model Usage List */}
-        <Card className="col-span-1 shadow-sm hover:shadow-md transition-shadow duration-200 flex flex-col h-full">
-          <CardHeader>
-            <CardTitle className="text-lg flex items-center gap-2">
-              <Box className="w-5 h-5 text-muted-foreground" />
-              模型使用分布
-            </CardTitle>
-            <CardDescription>{getPeriodLabel()}内 Top 8 活跃模型</CardDescription>
+        <Card className="lg:col-span-5 xl:col-span-4 flex flex-col relative overflow-hidden">
+          <div className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-violet-500/75 via-fuchsia-500/50 to-sky-500/70" />
+          <CardHeader className="pb-3 flex-row items-center justify-between space-y-0">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-violet-500/20 bg-violet-500/10 text-violet-600 dark:text-violet-300">
+                <Sparkles className="h-4 w-4" />
+              </div>
+              <div>
+                <CardTitle className="text-sm font-semibold">热门模型热度榜</CardTitle>
+                <CardDescription className="mt-0.5">
+                  {getPeriodLabel()}内调用量 Top {Math.max(models.length, 8)}
+                </CardDescription>
+              </div>
+            </div>
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('analytics')}
+                className="inline-flex items-center gap-1 text-xs font-medium text-primary dark:text-indigo-300 hover:underline"
+              >
+                全部分析
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </button>
+            )}
           </CardHeader>
-          <CardContent className="flex-1 overflow-hidden">
-            {models.length > 0 ? (
-              <div className="h-full flex flex-col justify-around min-h-[300px] py-2">
-                {models.map((model, index) => {
-                  const maxRequests = getMaxValue(models.map(m => m.request_count))
-                  const percentage = (model.request_count / maxRequests) * 100
-                  const colors = ['bg-blue-500', 'bg-emerald-500', 'bg-purple-500', 'bg-orange-500', 'bg-pink-500', 'bg-cyan-500', 'bg-yellow-500', 'bg-rose-500']
+
+          <CardContent className="flex-1 pt-0">
+            {loading && models.length === 0 ? (
+              <div className="space-y-3 py-2">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <Skeleton key={i} className="h-8 w-full rounded-lg" />
+                ))}
+              </div>
+            ) : models.length === 0 ? (
+              <EmptyState
+                icon={Box}
+                title="暂无模型调用记录"
+                description="当前时间窗口内没有模型消耗数据"
+                className="h-[260px] border-none bg-muted/20"
+              />
+            ) : (
+              <div className="space-y-3 py-1">
+                {models.map((m, idx) => {
+                  const reqs = Number(m.request_count || 0)
+                  const barWidth = (reqs / maxModelRequests) * 100
+                  const share =
+                    totalModelRequests > 0 ? ((reqs / totalModelRequests) * 100).toFixed(1) : '0.0'
+                  const grad = MODEL_BAR_GRADIENTS[idx % MODEL_BAR_GRADIENTS.length]
+
                   return (
-                    <div key={index} className="space-y-1 group">
-                      <div className="flex justify-between text-xs sm:text-sm items-center">
-                        <span className="font-medium truncate max-w-[150px] sm:max-w-[200px]" title={model.model_name}>
-                          {model.model_name}
-                        </span>
-                        <span className="text-muted-foreground tabular-nums">{formatNumber(model.request_count)}</span>
+                    <div key={m.model_name} className="space-y-1.5 group">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-mono text-[10px] font-bold text-muted-foreground/80 w-4 shrink-0 tabular-nums">
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <span
+                            className="font-mono font-semibold text-foreground truncate group-hover:text-primary transition-colors"
+                            title={m.model_name}
+                          >
+                            {m.model_name}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                          <span className="rounded-md bg-emerald-500/10 border border-emerald-500/15 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                            {formatQuota(Number(m.quota_used || 0))}
+                          </span>
+                          <span className="font-semibold text-foreground w-12 text-right">
+                            {reqs.toLocaleString('zh-CN')}
+                          </span>
+                          <span className="text-[11px] text-muted-foreground w-10 text-right">
+                            {share}%
+                          </span>
+                        </div>
                       </div>
-                      <div className="h-1.5 w-full bg-secondary rounded-full overflow-hidden">
+                      <div className="h-2 w-full rounded-full bg-muted/80 overflow-hidden p-[1px]">
                         <div
-                          className={`h-full rounded-full transition-all duration-700 ease-out ${colors[index % colors.length]}`}
-                          style={{ width: `${percentage}%` }}
+                          className={cn(
+                            'h-full rounded-full bg-gradient-to-r transition-all duration-500',
+                            grad
+                          )}
+                          style={{ width: `${Math.max(barWidth, 3)}%` }}
                         />
                       </div>
                     </div>
                   )
                 })}
               </div>
-            ) : (
-              <div className="h-full min-h-[300px] flex items-center justify-center text-muted-foreground bg-muted/20 rounded-lg">
-                暂无数据
-              </div>
             )}
           </CardContent>
         </Card>
       </div>
 
-      {/* Analytics Kings */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <KingCard
-          title="请求之王"
-          subtitle={`${getPeriodLabel()}内请求数最多`}
-          icon={Zap}
-          user={analyticsSummary?.request_king}
-          valueLabel="总请求数"
-          value={analyticsSummary?.request_king?.request_count.toLocaleString()}
-          gradient="from-blue-600 to-indigo-600"
-          accentColor="text-blue-100"
-        />
-        <KingCard
-          title="土豪榜首"
-          subtitle={`${getPeriodLabel()}内消耗额度最多`}
-          icon={Crown}
-          user={analyticsSummary?.quota_king}
-          valueLabel="总消耗额度"
-          value={analyticsSummary?.quota_king ? `$${(analyticsSummary.quota_king.quota_used / 500000).toFixed(2)}` : undefined}
-          gradient="from-emerald-600 to-teal-600"
-          accentColor="text-emerald-100"
-        />
-      </div>
-    </div>
-  )
-}
-
-// --- Components ---
-
-interface StatCardProps {
-  title: string
-  value: number | string
-  rawValue?: number  // 原始数值，用于 tooltip 显示完整数字
-  subValue?: string
-  icon: React.ElementType
-  color: string
-  variant?: 'default' | 'compact'
-  customLabel?: string
-}
-
-function StatCard({ title, value, rawValue, subValue, icon: Icon, color, variant = 'default', customLabel }: StatCardProps) {
-  // Map color names to Tailwind classes
-  const colorMap: Record<string, { bg: string, text: string, ring: string }> = {
-    blue: { bg: 'bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300', text: 'text-blue-600', ring: 'group-hover:ring-blue-200' },
-    green: { bg: 'bg-green-50 text-green-700 dark:bg-green-950 dark:text-green-300', text: 'text-green-600', ring: 'group-hover:ring-green-200' },
-    emerald: { bg: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300', text: 'text-emerald-600', ring: 'group-hover:ring-emerald-200' },
-    purple: { bg: 'bg-purple-50 text-purple-700 dark:bg-purple-950 dark:text-purple-300', text: 'text-purple-600', ring: 'group-hover:ring-purple-200' },
-    orange: { bg: 'bg-orange-50 text-orange-700 dark:bg-orange-950 dark:text-orange-300', text: 'text-orange-600', ring: 'group-hover:ring-orange-200' },
-    pink: { bg: 'bg-pink-50 text-pink-700 dark:bg-pink-950 dark:text-pink-300', text: 'text-pink-600', ring: 'group-hover:ring-pink-200' },
-    indigo: { bg: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300', text: 'text-indigo-600', ring: 'group-hover:ring-indigo-200' },
-    amber: { bg: 'bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300', text: 'text-amber-600', ring: 'group-hover:ring-amber-200' },
-    cyan: { bg: 'bg-cyan-50 text-cyan-700 dark:bg-cyan-950 dark:text-cyan-300', text: 'text-cyan-600', ring: 'group-hover:ring-cyan-200' },
-    teal: { bg: 'bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-300', text: 'text-teal-600', ring: 'group-hover:ring-teal-200' },
-    rose: { bg: 'bg-rose-50 text-rose-700 dark:bg-rose-950 dark:text-rose-300', text: 'text-rose-600', ring: 'group-hover:ring-rose-200' },
-  }
-
-  const theme = colorMap[color] || colorMap.blue
-
-  if (variant === 'compact') {
-    // Auto-size font based on value string length
-    const valueStr = String(value)
-    const fontSize = valueStr.length > 14 ? 'text-sm' : valueStr.length > 10 ? 'text-base' : valueStr.length > 7 ? 'text-lg' : 'text-xl'
-    return (
-      <Card className={cn("glass-card overflow-hidden hover:shadow-lg hover:-translate-y-0.5 transition-all duration-300 group border-l-4", `border-l-${color}-500`)}>
-        <CardContent className="p-4 flex items-center justify-between relative overflow-hidden">
-          <div className={cn("absolute -right-4 -top-4 w-16 h-16 rounded-full opacity-10 group-hover:opacity-20 transition-opacity duration-300 blur-xl", theme.bg.split(' ')[0])} />
-          <div className="space-y-1 min-w-0 flex-1 mr-2 relative z-10">
-            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">{customLabel || title}</p>
-            <div
-              className={cn(fontSize, "font-bold tracking-tight cursor-default tabular-nums text-foreground/90")}
-              title={rawValue !== undefined ? rawValue.toLocaleString('zh-CN') : undefined}
-            >
-              {value}
+      {/* ── Row 4: Top Active Users Bento Leaderboard with Gradient Avatars & Medals ── */}
+      <Card className="relative overflow-hidden">
+        <div className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-amber-500/75 via-indigo-500/60 to-emerald-500/70" />
+        <CardHeader className="pb-3.5 flex-col sm:flex-row sm:items-center justify-between gap-3 space-y-0">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-amber-500/25 bg-amber-500/15 text-amber-600 dark:text-amber-300">
+              <Crown className="h-4 w-4" />
+            </div>
+            <div>
+              <CardTitle className="text-sm font-semibold">头部活跃用户榜</CardTitle>
+              <CardDescription className="mt-0.5">
+                {getPeriodLabel()}内消耗与请求最密集账号，点击卡片一键在右侧滑出风控与设备画像
+              </CardDescription>
             </div>
           </div>
-          <div className={cn("p-2 rounded-xl flex-shrink-0 transition-transform duration-300 group-hover:scale-110 shadow-sm relative z-10", theme.bg)}>
-            <Icon className="w-4 h-4" />
+
+          <div className="flex items-center gap-2">
+            <div className="inline-flex items-center rounded-xl border border-border/85 bg-muted/65 p-0.5 h-8">
+              <button
+                type="button"
+                onClick={() => setTopUserSort('quota')}
+                className={cn(
+                  'px-3 h-[26px] py-1 text-xs font-medium rounded-lg transition-all',
+                  topUserSort === 'quota'
+                    ? 'bg-card text-primary dark:text-indigo-300 font-semibold shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                按消耗额度
+              </button>
+              <button
+                type="button"
+                onClick={() => setTopUserSort('requests')}
+                className={cn(
+                  'px-3 h-[26px] py-1 text-xs font-medium rounded-lg transition-all',
+                  topUserSort === 'requests'
+                    ? 'bg-card text-primary dark:text-indigo-300 font-semibold shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                按请求次数
+              </button>
+            </div>
+
+            {onNavigate && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 px-2.5 text-xs"
+                onClick={() => onNavigate('risk')}
+              >
+                <Zap className="h-3.5 w-3.5 mr-1 text-amber-500" />
+                风控排行
+              </Button>
+            )}
           </div>
+        </CardHeader>
+
+        <CardContent className="pt-0">
+          {loading && sortedTopUsers.length === 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <Skeleton key={i} className="h-20 rounded-xl" />
+              ))}
+            </div>
+          ) : sortedTopUsers.length === 0 ? (
+            <EmptyState
+              icon={User}
+              title="暂无活跃用户消耗记录"
+              description="当前周期内尚无用户调用产生额度或请求统计"
+              className="py-8 border-none bg-muted/20"
+            />
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {sortedTopUsers.map((u, idx) => {
+                const initial = (u.username || 'U').charAt(0).toUpperCase()
+                const avatarGrad = AVATAR_GRADIENTS[u.user_id % AVATAR_GRADIENTS.length]
+                const medalBadge =
+                  idx === 0
+                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30'
+                    : idx === 1
+                      ? 'bg-slate-400/15 text-slate-600 dark:text-slate-300 border-slate-400/30'
+                      : idx === 2
+                        ? 'bg-orange-500/15 text-orange-600 dark:text-orange-300 border-orange-500/30'
+                        : 'bg-muted text-muted-foreground border-border'
+
+                return (
+                  <button
+                    key={u.user_id}
+                    type="button"
+                    onClick={() => inspectUser(u.user_id, u.username)}
+                    className="group relative flex items-center justify-between gap-3 rounded-xl border border-border/85 bg-background/60 hover:bg-card hover:border-primary/40 hover:-translate-y-[2px] hover:shadow-md px-3.5 py-3 text-left transition-all duration-200"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="relative shrink-0">
+                        <div
+                          className={cn(
+                            'flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br text-white text-sm font-bold shadow-sm',
+                            avatarGrad
+                          )}
+                        >
+                          {initial}
+                        </div>
+                        <span
+                          className={cn(
+                            'absolute -top-1.5 -left-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full border px-1 font-mono text-[10px] font-bold tabular-nums backdrop-blur-md',
+                            medalBadge
+                          )}
+                        >
+                          {idx + 1}
+                        </span>
+                      </div>
+
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-foreground truncate group-hover:text-primary transition-colors">
+                          {u.username || `用户 #${u.user_id}`}
+                        </div>
+                        <div className="text-[11px] font-mono text-muted-foreground mt-0.5 tabular-nums">
+                          #{u.user_id} · {(u.request_count || 0).toLocaleString('zh-CN')} 次请求
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <div className="text-sm font-bold tabular-nums text-emerald-600 dark:text-emerald-300">
+                        {formatQuota(u.quota_used || 0)}
+                      </div>
+                      <div className="text-[10px] font-medium text-muted-foreground group-hover:text-primary transition-colors mt-0.5">
+                        画像 →
+                      </div>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          )}
         </CardContent>
       </Card>
-    )
-  }
-
-  return (
-    <Card className="glass-card overflow-hidden hover:shadow-lg hover:-translate-y-1 transition-all duration-300 group">
-      <CardContent className="p-5 relative overflow-hidden">
-        <div className={cn("absolute -right-6 -top-6 w-24 h-24 rounded-full opacity-10 group-hover:opacity-20 transition-opacity duration-300 blur-2xl", theme.bg.split(' ')[0])} />
-        <div className="flex justify-between items-start relative z-10">
-          <div className="space-y-2">
-            <p className="text-sm font-medium text-muted-foreground">{title}</p>
-            <div className="text-2xl font-bold tracking-tight text-foreground/90">{value.toLocaleString()}</div>
-          </div>
-          <div className={cn("p-3 rounded-2xl transition-all duration-300 group-hover:scale-110 shadow-sm", theme.bg)}>
-            <Icon className="w-5 h-5" />
-          </div>
-        </div>
-        {subValue && (
-          <div className="mt-4 flex items-center text-xs relative z-10">
-            <span className={cn("font-medium px-2.5 py-1 rounded-full bg-secondary/80 backdrop-blur-sm shadow-sm border border-black/5 dark:border-white/5", theme.text)}>
-              {subValue}
-            </span>
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  )
-}
-
-interface KingCardProps {
-  title: string
-  subtitle: string
-  icon: React.ElementType
-  user: { user_id: number; username: string } | null | undefined
-  valueLabel: string
-  value: string | undefined
-  gradient: string
-  accentColor: string
-}
-
-function KingCard({ title, subtitle, icon: Icon, user, valueLabel, value, gradient, accentColor }: KingCardProps) {
-  return (
-    <div className={`glass-card bg-gradient-to-br ${gradient} rounded-2xl shadow-lg p-6 text-white relative overflow-hidden group hover:shadow-xl hover:-translate-y-1 transition-all duration-300 border border-white/20`}>
-      {/* Background Pattern */}
-      <div className="absolute top-0 right-0 -mr-4 -mt-4 opacity-10 group-hover:opacity-20 group-hover:scale-110 transition-all duration-500">
-        <Icon className="w-32 h-32 rotate-12" />
-      </div>
-
-      <div className="flex items-center justify-between relative z-10">
-        <div>
-          <div className="flex items-center gap-2">
-            <Icon className="w-5 h-5 opacity-90" />
-            <p className="text-lg font-bold tracking-wide">{title}</p>
-          </div>
-          <p className={`text-sm mt-1 ${accentColor} opacity-90`}>{subtitle}</p>
-        </div>
-      </div>
-
-      {user ? (
-        <div className="mt-6 relative z-10">
-          <div className="flex items-center bg-white/10 p-4 rounded-lg backdrop-blur-sm border border-white/10">
-            <div className="h-12 w-12 rounded-full bg-white text-blue-600 flex items-center justify-center text-xl font-bold shadow-sm">
-              {user.username.charAt(0).toUpperCase()}
-            </div>
-            <div className="ml-4">
-              <p className="text-xl font-bold">{user.username}</p>
-              <p className={`text-xs ${accentColor}`}>User ID: {user.user_id}</p>
-            </div>
-          </div>
-          <div className="mt-4 flex justify-between items-end">
-            <div>
-              <p className={`text-xs ${accentColor} mb-1`}>{valueLabel}</p>
-              <p className="text-3xl font-bold tracking-tight">{value}</p>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="mt-6 h-[108px] flex flex-col items-center justify-center bg-white/5 rounded-lg border border-white/10 backdrop-blur-sm relative z-10">
-          <p className="text-white/60">暂无数据</p>
-        </div>
-      )}
     </div>
   )
 }

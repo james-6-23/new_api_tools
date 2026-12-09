@@ -10,8 +10,8 @@ import { Badge } from './ui/badge'
 import { Select } from './ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table'
 import {
-  Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
-} from './ui/dialog'
+  Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle,
+} from './ui/sheet'
 import { cn } from '../lib/utils'
 
 interface TokenAnalysisData {
@@ -29,6 +29,8 @@ interface TokenAnalysisData {
     allow_ips: string
     model_limits: string
     group: string
+    auto_groups?: string
+    allow_user_quota_query?: boolean
     created_time: number
     expired_time: number
   }
@@ -54,7 +56,7 @@ interface TokenAnalysisData {
   top_models: { model_name: string; requests: number; quota_used: number; failure_requests: number }[]
   top_ips: { ip: string; requests: number; first_seen: number; last_seen: number; geo_label?: string; country_code?: string }[]
   hourly: { slot_idx: number; requests: number; quota_used: number }[]
-  recent_logs: { id: number; created_at: number; type: number; model_name: string; quota: number; prompt_tokens: number; completion_tokens: number; use_time: number; ip: string }[]
+  recent_logs: { id: number; created_at: number; type: number; model_name: string; quota: number; prompt_tokens: number; completion_tokens: number; use_time: number; ip: string; upstream_request_id?: string }[]
 }
 
 const RISK_FLAG_LABELS: Record<string, string> = {
@@ -147,18 +149,20 @@ export function TokenAnalysisDialog({ open, onOpenChange, tokenId, tokenName, on
   const maxModelReq = Math.max(...(data?.top_models.map(m => Number(m.requests) || 0) || [0]), 1)
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 flex-wrap">
-            <Key className="w-5 h-5 text-primary" />
-            令牌分析：{tokenName || t?.name || `#${tokenId}`}
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent side="right" className="sm:max-w-[680px] w-full flex flex-col p-0 gap-0 overflow-hidden">
+        <SheetHeader className="pr-10">
+          <SheetTitle className="flex items-center gap-2 flex-wrap">
+            <Key className="w-4 h-4 text-muted-foreground" />
+            令牌画像：{tokenName || t?.name || `#${tokenId}`}
             {t && (t.status === 1
               ? <Badge variant="success">启用</Badge>
               : <Badge variant="secondary">禁用</Badge>)}
             {t?.group && <Badge variant="outline">{t.group}</Badge>}
-          </DialogTitle>
-          <DialogDescription className="flex items-center gap-3 flex-wrap">
+            {t?.auto_groups && <Badge variant="secondary" className="font-mono text-[10px]">自动组: {t.auto_groups}</Badge>}
+            {t?.allow_user_quota_query && <Badge variant="outline" className="text-[10px]">允许查额</Badge>}
+          </SheetTitle>
+          <SheetDescription className="flex items-center gap-3 flex-wrap pt-0.5">
             {t && <code className="text-xs font-mono">{t.key}</code>}
             {t && t.user_id > 0 && (
               <button
@@ -170,9 +174,10 @@ export function TokenAnalysisDialog({ open, onOpenChange, tokenId, tokenName, on
                 {t.username || `#${t.user_id}`} 的用户画像 →
               </button>
             )}
-          </DialogDescription>
-        </DialogHeader>
+          </SheetDescription>
+        </SheetHeader>
 
+        <SheetBody>
         {loading && !data ? (
           <div className="flex justify-center items-center py-24">
             <Loader2 className="h-8 w-8 animate-spin text-primary" />
@@ -339,7 +344,14 @@ export function TokenAnalysisDialog({ open, onOpenChange, tokenId, tokenName, on
                               ? <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-400">失败</span>
                               : <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400">成功</span>}
                           </TableCell>
-                          <TableCell className="py-1.5 font-mono text-xs max-w-[130px] truncate" title={log.model_name}>{log.model_name || '-'}</TableCell>
+                          <TableCell className="py-1.5 font-mono text-xs max-w-[140px] truncate" title={log.upstream_request_id ? `${log.model_name} · UpstreamReq: ${log.upstream_request_id}` : log.model_name}>
+                            <span>{log.model_name || '-'}</span>
+                            {log.upstream_request_id && (
+                              <span className="block text-[10px] text-muted-foreground truncate">
+                                req: {log.upstream_request_id}
+                              </span>
+                            )}
+                          </TableCell>
                           <TableCell className="py-1.5 text-xs font-mono text-right">{formatQuota(log.quota)}</TableCell>
                           <TableCell className="py-1.5 text-xs font-mono text-right text-muted-foreground">{Number(log.prompt_tokens)}/{Number(log.completion_tokens)}</TableCell>
                           <TableCell className="py-1.5 text-xs font-mono text-right text-muted-foreground">{Number(log.use_time)}s</TableCell>
@@ -351,36 +363,38 @@ export function TokenAnalysisDialog({ open, onOpenChange, tokenId, tokenName, on
                 </div>
               </div>
             )}
-
-            {/* 操作 */}
-            <div className="flex justify-end gap-2 pt-1 border-t">
-              {t!.status === 1 ? (
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  onClick={toggleStatus}
-                  disabled={opLoading}
-                  className={cn(confirming && 'animate-pulse')}
-                >
-                  {opLoading ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <ShieldBan className="w-3.5 h-3.5 mr-1.5" />}
-                  {confirming ? '再次点击确认禁用' : '禁用此令牌'}
-                </Button>
-              ) : t!.status === 2 ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={toggleStatus}
-                  disabled={opLoading}
-                  className="text-green-600 border-green-200 hover:bg-green-50 hover:text-green-700 dark:border-green-900 dark:hover:bg-green-950"
-                >
-                  {opLoading ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5 mr-1.5" />}
-                  启用此令牌
-                </Button>
-              ) : null}
-            </div>
           </div>
         )}
-      </DialogContent>
-    </Dialog>
+        </SheetBody>
+
+        {t && (t.status === 1 || t.status === 2) && (
+          <SheetFooter className="justify-end">
+            {t.status === 1 ? (
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={toggleStatus}
+                disabled={opLoading}
+                className={cn(confirming && 'animate-pulse')}
+              >
+                {opLoading ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <ShieldBan className="w-3.5 h-3.5 mr-1.5" />}
+                {confirming ? '再次点击确认禁用' : '禁用此令牌'}
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={toggleStatus}
+                disabled={opLoading}
+                className="text-emerald-600 border-emerald-500/30 hover:bg-emerald-500/10"
+              >
+                {opLoading ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5 mr-1.5" />}
+                启用此令牌
+              </Button>
+            )}
+          </SheetFooter>
+        )}
+      </SheetContent>
+    </Sheet>
   )
 }

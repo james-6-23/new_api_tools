@@ -4,7 +4,20 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/tool.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>NewAPI Middleware Tool</title>
+    <title>NewAPI-Tool · 控制台</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('newapi_tools_theme') || 'system';
+          var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = saved === 'dark' || (saved === 'system' && prefersDark);
+          if (isDark) document.documentElement.classList.add('dark');
+          else document.documentElement.classList.remove('dark');
+          var density = localStorage.getItem('newapi_tools_density') || 'comfortable';
+          document.documentElement.setAttribute('data-density', density);
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

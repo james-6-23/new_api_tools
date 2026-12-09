@@ -1,0 +1,42 @@
+            table_name            | total_size 
+----------------------------------+------------
+ users                            | 304 kB
+ logs                             | 192 kB
+ audit_logs                       | 160 kB
+ system_tasks                     | 144 kB
+ system_instances                 | 136 kB
+ tasks                            | 104 kB
+ user_sessions                    | 96 kB
+ system_task_locks                | 88 kB
+ midjourneys                      | 80 kB
+ casbin_rule                      | 64 kB
+ quota_data                       | 64 kB
+ auth_flows                       | 56 kB
+ user_subscriptions               | 56 kB
+ tokens                           | 56 kB
+ abilities                        | 48 kB
+ subscription_pre_consume_records | 48 kB
+ authz_roles                      | 48 kB
+ subscription_orders              | 48 kB
+ prefill_groups                   | 40 kB
+ passkey_credentials              | 40 kB
+ redemptions                      | 40 kB
+ top_ups                          | 40 kB
+ models                           | 40 kB
+ user_access_tokens               | 40 kB
+ channels                         | 32 kB
+ vendors                          | 32 kB
+ task_plugins                     | 32 kB
+ two_fas                          | 32 kB
+ options                          | 32 kB
+ external_identity_claims         | 32 kB
+ two_fa_backup_codes              | 24 kB
+ setups                           | 24 kB
+ custom_oauth_providers           | 24 kB
+ user_oauth_bindings              | 24 kB
+ perf_metrics                     | 24 kB
+ login_encryption_keys            | 24 kB
+ subscription_plans               | 16 kB
+ checkins                         | 16 kB
+(38 rows)
+

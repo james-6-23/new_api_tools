@@ -1,14 +1,31 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useToast } from './Toast'
 import { useAuth } from '../contexts/AuthContext'
-import { Key, Loader2, RefreshCw, Filter, Search, CheckCircle2, XCircle, AlertCircle, Clock, Tag, ShieldBan, ShieldCheck, Globe, Infinity as InfinityIcon, CalendarOff } from 'lucide-react'
-import { Card, CardContent, CardHeader, CardTitle } from './ui/card'
+import {
+  Key,
+  Loader2,
+  RefreshCw,
+  Search,
+  CheckCircle2,
+  XCircle,
+  AlertCircle,
+  Clock,
+  Tag,
+  ShieldBan,
+  ShieldCheck,
+  Globe,
+  Infinity as InfinityIcon,
+  CalendarOff,
+  X,
+} from 'lucide-react'
 import { Button } from './ui/button'
 import { Badge } from './ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table'
 import { Select } from './ui/select'
 import { Input } from './ui/input'
 import { StatCard } from './StatCard'
+import { PageHeader, FilterToolbar, EmptyState, PaginationBar } from './ui/page-shell'
+import { Skeleton, TableSkeleton } from './ui/skeleton'
 import { UserAnalysisDialog } from './UserAnalysisDialog'
 import { TokenBatchDisableDialog } from './TokenBatchDisableDialog'
 import { TokenAnalysisDialog } from './TokenAnalysisDialog'
@@ -28,10 +45,11 @@ interface TokenRecord {
   models: string
   subnet: string
   group: string
+  auto_groups?: string
+  allow_user_quota_query?: boolean
   created_time: number
   accessed_time: number
   expired_time: number
-  // 疑似泄漏模式下由后端返回；普通模式由 ip-stats 接口合并
   ip_count?: number
   request_count?: number
   ips?: string
@@ -92,20 +110,27 @@ export function Tokens() {
   const [selectedUser, setSelectedUser] = useState<{ id: number; username: string } | null>(null)
 
   const apiUrl = import.meta.env.VITE_API_URL || ''
-  const getAuthHeaders = useCallback(() => ({
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${token}`,
-  }), [token])
+  const getAuthHeaders = useCallback(
+    () => ({
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    }),
+    [token]
+  )
 
   const fetchStatistics = useCallback(async () => {
     setStatsLoading(true)
     try {
-      const response = await fetch(`${apiUrl}/api/tokens/statistics`, { headers: getAuthHeaders() })
+      const response = await fetch(`${apiUrl}/api/tokens/statistics`, {
+        headers: getAuthHeaders(),
+      })
       const data = await response.json()
       if (data.success) setStatistics(data.data)
     } catch (error) {
       console.error('Failed to fetch token statistics:', error)
-    } finally { setStatsLoading(false) }
+    } finally {
+      setStatsLoading(false)
+    }
   }, [apiUrl, getAuthHeaders])
 
   const fetchGroups = useCallback(async () => {
@@ -123,30 +148,37 @@ export function Tokens() {
     setSelected(new Set())
     setBulkConfirm(false)
     try {
-      // 疑似泄漏模式：独立数据源（24h 内多 IP 令牌，后端已合并用户信息与 IP 统计）
       if (riskFilter === 'leak') {
-        const response = await fetch(`${apiUrl}/api/tokens/suspected-leaks?hours=24&min_ips=5&limit=100`, { headers: getAuthHeaders() })
+        const response = await fetch(
+          `${apiUrl}/api/tokens/suspected-leaks?hours=24&min_ips=5&limit=100`,
+          { headers: getAuthHeaders() }
+        )
         const data = await response.json()
         if (data.success) {
           const items: TokenRecord[] = data.data || []
           setTokens(items)
           setTotal(items.length)
           setTotalPages(1)
-          setIpStats(new Map(items.map(i => [i.id, Number(i.ip_count) || 0])))
+          setIpStats(new Map(items.map((i) => [i.id, Number(i.ip_count) || 0])))
         } else {
           showToast('error', data.message || '获取疑似泄漏令牌失败')
         }
         return
       }
 
-      const params = new URLSearchParams({ page: page.toString(), page_size: pageSize.toString() })
+      const params = new URLSearchParams({
+        page: page.toString(),
+        page_size: pageSize.toString(),
+      })
       if (statusFilter) params.append('status', statusFilter)
       if (nameSearch) params.append('name', nameSearch)
       if (keySearch.trim()) params.append('key', keySearch.trim())
       if (groupFilter) params.append('group', groupFilter)
       if (riskFilter) params.append('risk', riskFilter)
 
-      const response = await fetch(`${apiUrl}/api/tokens?${params.toString()}`, { headers: getAuthHeaders() })
+      const response = await fetch(`${apiUrl}/api/tokens?${params.toString()}`, {
+        headers: getAuthHeaders(),
+      })
       const data = await response.json()
       if (data.success) {
         const result: PaginatedResponse = data.data
@@ -154,16 +186,27 @@ export function Tokens() {
         setTokens(items)
         setTotal(result.total)
         setTotalPages(result.total_pages)
-        // 拉取当前页令牌的 24h 来源 IP 数（泄漏信号）
         if (items.length > 0) {
           try {
-            const idsParam = items.map(i => i.id).join(',')
-            const ipRes = await fetch(`${apiUrl}/api/tokens/ip-stats?hours=24&ids=${idsParam}`, { headers: getAuthHeaders() })
+            const idsParam = items.map((i) => i.id).join(',')
+            const ipRes = await fetch(
+              `${apiUrl}/api/tokens/ip-stats?hours=24&ids=${idsParam}`,
+              { headers: getAuthHeaders() }
+            )
             const ipData = await ipRes.json()
             if (ipData.success) {
-              setIpStats(new Map((ipData.data || []).map((r: { token_id: number; ip_count: number }) => [Number(r.token_id), Number(r.ip_count)])))
+              setIpStats(
+                new Map(
+                  (ipData.data || []).map((r: { token_id: number; ip_count: number }) => [
+                    Number(r.token_id),
+                    Number(r.ip_count),
+                  ])
+                )
+              )
             }
-          } catch { setIpStats(new Map()) }
+          } catch {
+            setIpStats(new Map())
+          }
         } else {
           setIpStats(new Map())
         }
@@ -173,15 +216,35 @@ export function Tokens() {
     } catch (error) {
       showToast('error', '网络错误，请重试')
       console.error('Failed to fetch tokens:', error)
-    } finally { setLoading(false) }
-  }, [apiUrl, getAuthHeaders, page, pageSize, statusFilter, nameSearch, keySearch, groupFilter, riskFilter, showToast])
+    } finally {
+      setLoading(false)
+    }
+  }, [
+    apiUrl,
+    getAuthHeaders,
+    page,
+    pageSize,
+    statusFilter,
+    nameSearch,
+    keySearch,
+    groupFilter,
+    riskFilter,
+    showToast,
+  ])
 
-  useEffect(() => { fetchTokens() }, [fetchTokens])
-  useEffect(() => { fetchStatistics() }, [fetchStatistics])
-  useEffect(() => { fetchGroups() }, [fetchGroups])
-  useEffect(() => { setPage(1) }, [statusFilter, nameSearch, keySearch, groupFilter, riskFilter])
+  useEffect(() => {
+    fetchTokens()
+  }, [fetchTokens])
+  useEffect(() => {
+    fetchStatistics()
+  }, [fetchStatistics])
+  useEffect(() => {
+    fetchGroups()
+  }, [fetchGroups])
+  useEffect(() => {
+    setPage(1)
+  }, [statusFilter, nameSearch, keySearch, groupFilter, riskFilter])
 
-  // 批量禁用/启用
   const batchOperate = async (op: 'disable' | 'enable', ids: number[]) => {
     if (ids.length === 0) return
     setOpLoading(true)
@@ -210,7 +273,7 @@ export function Tokens() {
 
   const toggleSelect = (id: number) => {
     setBulkConfirm(false)
-    setSelected(prev => {
+    setSelected((prev) => {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
       else next.add(id)
@@ -220,7 +283,9 @@ export function Tokens() {
 
   const toggleSelectAll = () => {
     setBulkConfirm(false)
-    setSelected(prev => (prev.size >= tokens.length ? new Set() : new Set(tokens.map(t => t.id))))
+    setSelected((prev) =>
+      prev.size >= tokens.length ? new Set() : new Set(tokens.map((t) => t.id))
+    )
   }
 
   const handleRefresh = async () => {
@@ -230,9 +295,23 @@ export function Tokens() {
     showToast('success', '数据已刷新')
   }
 
+  const resetFilters = () => {
+    setStatusFilter('')
+    setNameSearch('')
+    setKeySearch('')
+    setGroupFilter('')
+    setRiskFilter('')
+  }
+
   const formatTimestamp = (ts: number) => {
     if (!ts || ts <= 0) return '-'
-    return new Date(ts * 1000).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+    return new Date(ts * 1000).toLocaleString('zh-CN', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
   }
 
   const formatQuota = (quota: number) => `$${(quota / 500000).toFixed(2)}`
@@ -244,37 +323,63 @@ export function Tokens() {
 
   const getStatusBadge = (record: TokenRecord) => {
     if (isTokenExpired(record.expired_time)) {
-      return <Badge variant="destructive">已过期</Badge>
+      return (
+        <Badge variant="destructive" className="text-[11px]">
+          已过期
+        </Badge>
+      )
     }
     if (record.status === 1) {
-      return <Badge variant="success">启用</Badge>
+      return (
+        <Badge variant="success" className="text-[11px]">
+          启用
+        </Badge>
+      )
     }
-    return <Badge variant="secondary">禁用</Badge>
+    return (
+      <Badge variant="secondary" className="text-[11px]">
+        禁用
+      </Badge>
+    )
   }
 
   const ipCountOf = (t: TokenRecord) => t.ip_count ?? ipStats.get(t.id) ?? 0
 
-  // 安全风险角标：裸奔（无 IP 白名单）/ 无限额度 / 永不过期
   const getRiskBadges = (t: TokenRecord) => {
     const badges = []
     if (!t.subnet) {
       badges.push(
-        <span key="noip" className="inline-flex items-center gap-1 text-[10px] leading-none px-1.5 py-1 rounded bg-red-50 text-red-600 dark:bg-red-950/60 dark:text-red-400 whitespace-nowrap" title="未设置 IP 白名单">
-          <Globe className="w-2.5 h-2.5 shrink-0" />无IP限制
+        <span
+          key="noip"
+          className="inline-flex items-center gap-1 text-[10px] leading-none px-1.5 py-0.5 rounded border border-red-500/20 bg-red-500/10 text-red-600 dark:text-red-400 whitespace-nowrap"
+          title="未设置 IP 白名单"
+        >
+          <Globe className="w-2.5 h-2.5 shrink-0" />
+          无IP限制
         </span>
       )
     }
     if (t.unlimited_quota) {
       badges.push(
-        <span key="unlim" className="inline-flex items-center gap-1 text-[10px] leading-none px-1.5 py-1 rounded bg-orange-50 text-orange-600 dark:bg-orange-950/60 dark:text-orange-400 whitespace-nowrap" title="无限额度">
-          <InfinityIcon className="w-2.5 h-2.5 shrink-0" />无限
+        <span
+          key="unlim"
+          className="inline-flex items-center gap-1 text-[10px] leading-none px-1.5 py-0.5 rounded border border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-amber-400 whitespace-nowrap"
+          title="无限额度"
+        >
+          <InfinityIcon className="w-2.5 h-2.5 shrink-0" />
+          无限
         </span>
       )
     }
     if (!t.expired_time || t.expired_time <= 0) {
       badges.push(
-        <span key="noexp" className="inline-flex items-center gap-1 text-[10px] leading-none px-1.5 py-1 rounded bg-yellow-50 text-yellow-700 dark:bg-yellow-950/60 dark:text-yellow-500 whitespace-nowrap" title="永不过期">
-          <CalendarOff className="w-2.5 h-2.5 shrink-0" />永久
+        <span
+          key="noexp"
+          className="inline-flex items-center gap-1 text-[10px] leading-none px-1.5 py-0.5 rounded border border-border bg-muted/60 text-muted-foreground whitespace-nowrap"
+          title="永不过期"
+        >
+          <CalendarOff className="w-2.5 h-2.5 shrink-0" />
+          永久
         </span>
       )
     }
@@ -285,170 +390,225 @@ export function Tokens() {
     const n = ipCountOf(t)
     if (!n) return <span className="text-xs text-muted-foreground">-</span>
     return (
-      <span
-        className={cn('text-xs font-mono font-medium', n >= 5 ? 'text-red-600' : n >= 2 ? 'text-yellow-600' : 'text-muted-foreground')}
-        title={t.ips ? `来源 IP：${t.ips}` : `24 小时内 ${n} 个来源 IP`}
+      <button
+        type="button"
+        onClick={() => {
+          setSelectedToken({ id: t.id, name: t.name })
+          setTokenAnalysisOpen(true)
+        }}
+        className={cn(
+          'inline-flex items-center gap-1 text-xs font-mono font-medium tabular-nums px-1.5 py-0.5 rounded transition-colors hover:bg-accent',
+          n >= 5
+            ? 'text-red-600 dark:text-red-400 bg-red-500/10'
+            : n >= 2
+            ? 'text-amber-700 dark:text-amber-400'
+            : 'text-muted-foreground'
+        )}
+        title={t.ips ? `来源 IP：${t.ips}（点击查看令牌分析）` : `24 小时内 ${n} 个来源 IP（点击查看详情）`}
       >
-        {n}{n >= 5 && ' ⚠'}
-      </span>
+        {n}
+        {n >= 5 && <AlertCircle className="w-3 h-3 shrink-0" />}
+      </button>
     )
   }
 
+  const hasFilters = Boolean(
+    statusFilter || nameSearch || keySearch || groupFilter || riskFilter
+  )
+
   return (
-    <div className="space-y-6 animate-in fade-in duration-500">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h2 className="text-3xl font-bold tracking-tight">令牌管理</h2>
-          <p className="text-muted-foreground mt-1">查看所有令牌的状态与使用情况</p>
-        </div>
-        <div className="flex items-center gap-3">
-          <Button variant="outline" size="sm" onClick={() => setBatchDisableOpen(true)} className="h-9 text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700 dark:border-red-900 dark:hover:bg-red-950">
-            <ShieldBan className="h-4 w-4 mr-2" />
-            批量禁用
-          </Button>
-          <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing || loading} className="h-9">
-            <RefreshCw className={cn("h-4 w-4 mr-2", refreshing && "animate-spin")} />
-            刷新
-          </Button>
-        </div>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="令牌管理"
+        description="审计全站 API Key 配额消耗、24h 多 IP 疑似泄漏信号与批量禁用控制"
+        actions={
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setBatchDisableOpen(true)}
+              className="h-8 gap-1.5 text-xs border-red-500/25 text-red-600 hover:bg-red-500/10 hover:text-red-600 dark:text-red-400"
+            >
+              <ShieldBan className="h-3.5 w-3.5" />
+              批量禁用
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleRefresh}
+              disabled={refreshing || loading}
+              className="h-8 gap-1.5 text-xs"
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
+              刷新
+            </Button>
+          </div>
+        }
+      />
 
       {/* Statistics Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard
-          title="总令牌"
-          value={statsLoading ? '-' : `${statistics?.total || 0}`}
-          icon={Key}
-          color="blue"
-          className="border-l-4 border-l-blue-500"
-          onClick={() => setStatusFilter('')}
-        />
-        <StatCard
-          title="活跃令牌"
-          value={statsLoading ? '-' : `${statistics?.active || 0}`}
-          icon={CheckCircle2}
-          color="green"
-          className="border-l-4 border-l-green-500"
-          onClick={() => setStatusFilter('active')}
-        />
-        <StatCard
-          title="禁用令牌"
-          value={statsLoading ? '-' : `${statistics?.disabled || 0}`}
-          icon={XCircle}
-          color="red"
-          className="border-l-4 border-l-red-500"
-          onClick={() => setStatusFilter('disabled')}
-        />
-        <StatCard
-          title="已过期"
-          value={statsLoading ? '-' : `${statistics?.expired || 0}`}
-          icon={Clock}
-          color="yellow"
-          className="border-l-4 border-l-yellow-500"
-          onClick={() => setStatusFilter('expired')}
-        />
-      </div>
+      {statsLoading && !statistics ? (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <Skeleton key={i} className="h-24" />
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <StatCard
+            title="总令牌"
+            value={statistics?.total || 0}
+            subValue="全站已签发密钥"
+            icon={Key}
+            onClick={() => setStatusFilter('')}
+            className={cn(
+              statusFilter === '' &&
+                'border-foreground/50 bg-accent/25 ring-1 ring-foreground/15'
+            )}
+          />
+          <StatCard
+            title="活跃令牌"
+            value={statistics?.active || 0}
+            subValue="状态正常可调用"
+            icon={CheckCircle2}
+            color="emerald"
+            onClick={() => setStatusFilter(statusFilter === 'active' ? '' : 'active')}
+            className={cn(
+              statusFilter === 'active' &&
+                'border-foreground/50 bg-accent/25 ring-1 ring-foreground/15'
+            )}
+          />
+          <StatCard
+            title="禁用令牌"
+            value={statistics?.disabled || 0}
+            subValue="已被管理员或用户停用"
+            icon={XCircle}
+            color="red"
+            onClick={() => setStatusFilter(statusFilter === 'disabled' ? '' : 'disabled')}
+            className={cn(
+              statusFilter === 'disabled' &&
+                'border-foreground/50 bg-accent/25 ring-1 ring-foreground/15'
+            )}
+          />
+          <StatCard
+            title="已过期"
+            value={statistics?.expired || 0}
+            subValue="超出有效期截止时间"
+            icon={Clock}
+            color="amber"
+            onClick={() => setStatusFilter(statusFilter === 'expired' ? '' : 'expired')}
+            className={cn(
+              statusFilter === 'expired' &&
+                'border-foreground/50 bg-accent/25 ring-1 ring-foreground/15'
+            )}
+          />
+        </div>
+      )}
 
-      {/* Filters */}
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base font-medium flex items-center gap-2">
-            <Filter className="w-4 h-4" />
-            筛选条件
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          {/* 令牌 Key 精确查找：粘贴完整 key（含或不含 sk- 前缀）即可定位所属用户 */}
-          <div className="mb-4 space-y-1">
-            <label className="text-xs font-medium text-muted-foreground">令牌 Key 精确查找</label>
-            <div className="relative">
-              <Key className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-              <Input
-                type="text"
-                value={keySearch}
-                onChange={(e) => setKeySearch(e.target.value)}
-                placeholder="粘贴完整令牌 Key（如 sk-xxxx）精确查找所属用户..."
-                className="pl-9 pr-9 font-mono"
-                spellCheck={false}
-                autoComplete="off"
-              />
-              {keySearch && (
-                <button
-                  type="button"
-                  onClick={() => setKeySearch('')}
-                  className="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground"
-                  title="清除"
-                >
-                  <XCircle className="h-4 w-4" />
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">名称搜索</label>
-              <div className="relative">
-                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input
-                  type="text"
-                  value={nameSearch}
-                  onChange={(e) => setNameSearch(e.target.value)}
-                  placeholder="搜索令牌名称..."
-                  className="pl-9"
-                />
-              </div>
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">状态</label>
-              <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}>
-                <option value="">全部状态</option>
-                <option value="active">启用</option>
-                <option value="disabled">禁用</option>
-                <option value="expired">已过期</option>
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">令牌分组</label>
-              <Select value={groupFilter} onChange={(e) => setGroupFilter(e.target.value)}>
-                <option value="">全部分组</option>
-                {availableGroups.map((g) => (
-                  <option key={g.group_name} value={g.group_name}>
-                    {g.group_name} ({g.token_count})
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">安全风险</label>
-              <Select value={riskFilter} onChange={(e) => setRiskFilter(e.target.value as RiskFilter)}>
-                <option value="">全部令牌</option>
-                <option value="leak">疑似泄漏 (24h 多IP)</option>
-                <option value="no_ip_limit">无 IP 白名单</option>
-                <option value="unlimited">无限额度</option>
-                <option value="never_expire">永不过期</option>
-              </Select>
-            </div>
-            <div className="flex items-end justify-end">
-              <Button variant="ghost" size="sm" onClick={() => { setStatusFilter(''); setNameSearch(''); setKeySearch(''); setGroupFilter(''); setRiskFilter('') }} className="text-muted-foreground hover:text-foreground">
-                重置筛选
-              </Button>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+      {/* Filter Toolbar */}
+      <FilterToolbar
+        rightSlot={
+          <Badge variant="secondary" className="text-[11px] font-normal tabular-nums">
+            共 {total.toLocaleString('zh-CN')} 个
+          </Badge>
+        }
+      >
+        <div className="relative w-full sm:w-56">
+          <Key className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+          <Input
+            type="text"
+            value={keySearch}
+            onChange={(e) => setKeySearch(e.target.value)}
+            placeholder="精确查找令牌 Key (sk-...)..."
+            className="pl-8 pr-7 h-8 font-mono text-xs"
+            spellCheck={false}
+            autoComplete="off"
+          />
+          {keySearch && (
+            <button
+              type="button"
+              onClick={() => setKeySearch('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              title="清除 Key"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
 
-      {/* Bulk action bar */}
+        <div className="relative w-full sm:w-44">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+          <Input
+            type="text"
+            value={nameSearch}
+            onChange={(e) => setNameSearch(e.target.value)}
+            placeholder="搜索令牌名称..."
+            className="pl-8 h-8 text-xs"
+          />
+        </div>
+
+        <Select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+          className="h-8 w-28 text-xs"
+        >
+          <option value="">全部状态</option>
+          <option value="active">启用</option>
+          <option value="disabled">禁用</option>
+          <option value="expired">已过期</option>
+        </Select>
+
+        <Select
+          value={groupFilter}
+          onChange={(e) => setGroupFilter(e.target.value)}
+          className="h-8 w-36 text-xs"
+        >
+          <option value="">全部分组</option>
+          {availableGroups.map((g) => (
+            <option key={g.group_name} value={g.group_name}>
+              {g.group_name} ({g.token_count})
+            </option>
+          ))}
+        </Select>
+
+        <Select
+          value={riskFilter}
+          onChange={(e) => setRiskFilter(e.target.value as RiskFilter)}
+          className="h-8 w-44 text-xs"
+        >
+          <option value="">全部风险维度</option>
+          <option value="leak">疑似泄漏 (24h ≥5 IP)</option>
+          <option value="no_ip_limit">无 IP 白名单</option>
+          <option value="unlimited">无限额度</option>
+          <option value="never_expire">永不过期</option>
+        </Select>
+
+        {hasFilters && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={resetFilters}
+            className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1"
+          >
+            <X className="h-3.5 w-3.5" />
+            重置
+          </Button>
+        )}
+      </FilterToolbar>
+
+      {/* Bulk Action Bar */}
       {selected.size > 0 && (
-        <div className="sticky top-2 z-20 flex items-center gap-3 px-4 py-2.5 rounded-lg border bg-background/95 backdrop-blur shadow-md animate-in fade-in slide-in-from-top-2">
-          <span className="text-sm">已选 <span className="font-semibold">{selected.size}</span> 个令牌</span>
+        <div className="sticky top-2 z-20 flex flex-wrap items-center gap-2.5 px-3.5 py-2 rounded-lg border border-border bg-card/95 backdrop-blur shadow-sm">
+          <span className="text-xs text-muted-foreground tabular-nums">
+            已选 <strong className="font-semibold text-foreground">{selected.size}</strong> 个令牌
+          </span>
           <div className="flex-1" />
           <Button
             variant="outline"
             size="sm"
             disabled={opLoading}
             onClick={() => batchOperate('enable', Array.from(selected))}
-            className="h-8 text-green-600 border-green-200 hover:bg-green-50 hover:text-green-700 dark:border-green-900 dark:hover:bg-green-950"
+            className="h-8 text-xs border-emerald-500/25 text-emerald-700 hover:bg-emerald-500/10 hover:text-emerald-700 dark:text-emerald-400"
           >
             <ShieldCheck className="h-3.5 w-3.5 mr-1.5" />
             启用所选
@@ -458,275 +618,412 @@ export function Tokens() {
             size="sm"
             disabled={opLoading}
             onClick={() => {
-              if (!bulkConfirm) { setBulkConfirm(true); return }
+              if (!bulkConfirm) {
+                setBulkConfirm(true)
+                return
+              }
               batchOperate('disable', Array.from(selected))
             }}
-            className={cn('h-8', bulkConfirm && 'animate-pulse')}
+            className="h-8 text-xs tabular-nums"
           >
-            {opLoading ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <ShieldBan className="h-3.5 w-3.5 mr-1.5" />}
+            {opLoading ? (
+              <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+            ) : (
+              <ShieldBan className="h-3.5 w-3.5 mr-1.5" />
+            )}
             {bulkConfirm ? `确认禁用 ${selected.size} 个?` : '禁用所选'}
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => { setSelected(new Set()); setBulkConfirm(false) }} className="h-8 text-muted-foreground">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setSelected(new Set())
+              setBulkConfirm(false)
+            }}
+            className="h-8 text-xs text-muted-foreground"
+          >
             取消
           </Button>
         </div>
       )}
 
-      {/* Table */}
-      <Card>
-        <CardContent className="p-0">
-          {loading ? (
-            <div className="flex justify-center items-center py-20">
-              <Loader2 className="h-10 w-10 animate-spin text-primary" />
-            </div>
-          ) : tokens.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-20 text-center">
-              <div className="bg-muted/50 p-4 rounded-full mb-4">
-                <Key className="h-8 w-8 text-muted-foreground" />
-              </div>
-              <h3 className="text-lg font-medium">暂无令牌</h3>
-              <p className="text-muted-foreground mt-1 max-w-sm">
-                没有找到符合条件的令牌。请尝试调整筛选条件。
-              </p>
-            </div>
-          ) : (
-            <>
-            {/* Mobile cards */}
-            <div className="md:hidden divide-y divide-border/60 border-t border-b">
-              {tokens.map((t) => (
-                <div key={t.id} className="px-3 py-3 space-y-2 hover:bg-muted/30">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-2 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={selected.has(t.id)}
-                        onChange={() => toggleSelect(t.id)}
-                        className="mt-1 h-4 w-4 rounded border-input accent-primary cursor-pointer shrink-0"
-                      />
-                      <div className="min-w-0" onClick={() => { setSelectedToken({ id: t.id, name: t.name }); setTokenAnalysisOpen(true) }}>
-                        <div className="text-sm font-medium truncate" title={t.name}>{t.name || '-'} <span className="text-[11px] text-muted-foreground font-mono">#{t.id}</span></div>
-                        <code className="block mt-1 text-[11px] font-mono bg-muted px-1.5 py-0.5 rounded truncate">{t.key}</code>
+      {/* Tokens List / Table */}
+      {loading && tokens.length === 0 ? (
+        <TableSkeleton rows={8} columns={8} />
+      ) : tokens.length === 0 ? (
+        <EmptyState
+          icon={Key}
+          title="暂无匹配的令牌"
+          description={
+            hasFilters
+              ? '没有找到符合筛选条件的令牌，请调整检索词或风险过滤项'
+              : '数据库中尚无可见的 API 令牌记录'
+          }
+          action={
+            hasFilters ? (
+              <Button variant="outline" size="sm" onClick={resetFilters}>
+                重置筛选条件
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <>
+          {/* Mobile Cards */}
+          <div className="md:hidden rounded-lg border border-border bg-card divide-y divide-border/70">
+            {tokens.map((t) => (
+              <div key={t.id} className="p-3.5 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={selected.has(t.id)}
+                      onChange={() => toggleSelect(t.id)}
+                      className="mt-1 h-4 w-4 rounded border-input accent-foreground cursor-pointer shrink-0"
+                    />
+                    <div
+                      className="min-w-0 cursor-pointer"
+                      onClick={() => {
+                        setSelectedToken({ id: t.id, name: t.name })
+                        setTokenAnalysisOpen(true)
+                      }}
+                    >
+                      <div className="text-sm font-medium truncate" title={t.name}>
+                        {t.name || '-'}{' '}
+                        <span className="text-[11px] text-muted-foreground font-mono tabular-nums">
+                          #{t.id}
+                        </span>
                       </div>
+                      <code className="block mt-1 text-[11px] font-mono bg-muted/60 border border-border px-1.5 py-0.5 rounded truncate">
+                        {t.key}
+                      </code>
                     </div>
-                    {getStatusBadge(t)}
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {getRiskBadges(t)}
-                    {ipCountOf(t) > 0 && (
-                      <span className="text-[11px] text-muted-foreground">24h IP: {getIPCountCell(t)}</span>
-                    )}
-                    <div className="flex-1" />
-                    {t.status === 1 ? (
-                      <button onClick={() => batchOperate('disable', [t.id])} disabled={opLoading} className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-md text-red-600 bg-red-50 dark:bg-red-950/50 disabled:opacity-50">
-                        <ShieldBan className="w-3 h-3" />禁用
-                      </button>
-                    ) : t.status === 2 ? (
-                      <button onClick={() => batchOperate('enable', [t.id])} disabled={opLoading} className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-md text-green-600 bg-green-50 dark:bg-green-950/50 disabled:opacity-50">
-                        <ShieldCheck className="w-3 h-3" />启用
-                      </button>
-                    ) : null}
-                  </div>
-                  <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-                    <div className="text-muted-foreground">所属：
-                      {t.user_id > 0 ? (
-                        <button
-                          onClick={() => { setSelectedUser({ id: t.user_id, username: t.username || `用户 #${t.user_id}` }); setAnalysisDialogOpen(true) }}
-                          className="ml-1 text-primary hover:underline"
-                        >
-                          {t.username || `#${t.user_id}`}
-                        </button>
-                      ) : '-'}
-                    </div>
-                    <div className="text-muted-foreground">分组：{t.group || 'default'}</div>
-                    <div className="col-span-2 text-muted-foreground">
-                      额度：{t.unlimited_quota ? <span className="text-blue-600">无限</span> : <>总 {formatQuota(t.quota)} · 用 <span className="text-green-600">{formatQuota(t.used_quota)}</span></>}
-                    </div>
-                    {t.models && <div className="col-span-2 text-muted-foreground truncate" title={t.models}>模型：{t.models}</div>}
-                    <div className="text-muted-foreground">创建：{formatTimestamp(t.created_time)}</div>
-                    <div className="text-muted-foreground">最后：{formatTimestamp(t.accessed_time)}</div>
-                    {t.expired_time > 0 && (
-                      <div className={cn("col-span-2 text-muted-foreground flex items-center gap-1", isTokenExpired(t.expired_time) && "text-red-500")}>
-                        {isTokenExpired(t.expired_time) && <AlertCircle className="w-3 h-3" />}
-                        过期：{formatTimestamp(t.expired_time)}
-                      </div>
-                    )}
-                  </div>
+                  {getStatusBadge(t)}
                 </div>
-              ))}
-            </div>
 
-            {/* Desktop table */}
-            <div className="hidden md:block border-t border-b sm:border-0 overflow-x-auto custom-scrollbar">
-              <Table className="min-w-[1000px]">
-                <TableHeader className="bg-muted/50">
-                  <TableRow>
-                    <TableHead className="w-[36px]">
-                      <input
-                        type="checkbox"
-                        checked={tokens.length > 0 && selected.size >= tokens.length}
-                        onChange={toggleSelectAll}
-                        className="h-4 w-4 rounded border-input accent-primary cursor-pointer"
-                        title="全选本页"
-                      />
-                    </TableHead>
-                    <TableHead className="w-[48px]">ID</TableHead>
-                    <TableHead className="min-w-[210px]">令牌</TableHead>
-                    <TableHead>所属用户</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead>风险</TableHead>
-                    <TableHead className="text-center whitespace-nowrap" title="24 小时内去重来源 IP 数，≥5 疑似泄漏">IP数</TableHead>
-                    <TableHead>额度</TableHead>
-                    <TableHead className="whitespace-nowrap">时间</TableHead>
-                    <TableHead className="w-[72px]">操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {tokens.map((t) => (
-                    <TableRow key={t.id} className={cn('hover:bg-muted/50', selected.has(t.id) && 'bg-primary/5')}>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {getRiskBadges(t)}
+                  {ipCountOf(t) > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                      24h IP: {getIPCountCell(t)}
+                    </span>
+                  )}
+                  <div className="flex-1" />
+                  {t.status === 1 ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => batchOperate('disable', [t.id])}
+                      disabled={opLoading}
+                      className="h-7 px-2 text-xs border-red-500/25 text-red-600 hover:bg-red-500/10 dark:text-red-400"
+                    >
+                      <ShieldBan className="w-3 h-3 mr-1" />
+                      禁用
+                    </Button>
+                  ) : t.status === 2 ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => batchOperate('enable', [t.id])}
+                      disabled={opLoading}
+                      className="h-7 px-2 text-xs border-emerald-500/25 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
+                    >
+                      <ShieldCheck className="w-3 h-3 mr-1" />
+                      启用
+                    </Button>
+                  ) : null}
+                </div>
+
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs tabular-nums">
+                  <div className="text-muted-foreground">
+                    所属：
+                    {t.user_id > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedUser({
+                            id: t.user_id,
+                            username: t.username || `用户 #${t.user_id}`,
+                          })
+                          setAnalysisDialogOpen(true)
+                        }}
+                        className="ml-1 font-medium text-foreground hover:text-primary hover:underline underline-offset-4"
+                      >
+                        {t.username || `#${t.user_id}`}
+                      </button>
+                    ) : (
+                      '-'
+                    )}
+                  </div>
+                  <div className="text-muted-foreground">分组：{t.group || 'default'}</div>
+                  <div className="col-span-2 text-muted-foreground">
+                    额度：
+                    {t.unlimited_quota ? (
+                      <span className="text-foreground font-medium">无限</span>
+                    ) : (
+                      <>
+                        总 <span className="font-mono">{formatQuota(t.quota)}</span> · 已用{' '}
+                        <span className="font-mono text-emerald-600 dark:text-emerald-400">
+                          {formatQuota(t.used_quota)}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {t.models && (
+                    <div className="col-span-2 text-muted-foreground truncate" title={t.models}>
+                      模型：{t.models}
+                    </div>
+                  )}
+                  <div className="text-muted-foreground">创建：{formatTimestamp(t.created_time)}</div>
+                  <div className="text-muted-foreground">使用：{formatTimestamp(t.accessed_time)}</div>
+                  {t.expired_time > 0 && (
+                    <div
+                      className={cn(
+                        'col-span-2 text-muted-foreground flex items-center gap-1',
+                        isTokenExpired(t.expired_time) && 'text-red-600 dark:text-red-400'
+                      )}
+                    >
+                      {isTokenExpired(t.expired_time) && <AlertCircle className="w-3 h-3" />}
+                      过期：{formatTimestamp(t.expired_time)}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden md:block">
+            <Table className="min-w-[980px]">
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-[38px]">
+                    <input
+                      type="checkbox"
+                      checked={tokens.length > 0 && selected.size >= tokens.length}
+                      onChange={toggleSelectAll}
+                      className="h-4 w-4 rounded border-input accent-foreground cursor-pointer"
+                      title="全选本页"
+                    />
+                  </TableHead>
+                  <TableHead className="w-[60px]">ID</TableHead>
+                  <TableHead className="min-w-[220px]">令牌</TableHead>
+                  <TableHead>所属用户</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead>风险标记</TableHead>
+                  <TableHead
+                    className="text-center whitespace-nowrap"
+                    title="24 小时内去重来源 IP 数，≥5 疑似泄漏"
+                  >
+                    24h IP
+                  </TableHead>
+                  <TableHead className="text-right">额度消耗</TableHead>
+                  <TableHead className="whitespace-nowrap">生命周期</TableHead>
+                  <TableHead className="w-[80px] text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {tokens.map((t) => {
+                  const risks = getRiskBadges(t)
+                  return (
+                    <TableRow
+                      key={t.id}
+                      data-state={selected.has(t.id) ? 'selected' : undefined}
+                    >
                       <TableCell>
                         <input
                           type="checkbox"
                           checked={selected.has(t.id)}
                           onChange={() => toggleSelect(t.id)}
-                          className="h-4 w-4 rounded border-input accent-primary cursor-pointer"
+                          className="h-4 w-4 rounded border-input accent-foreground cursor-pointer"
                         />
                       </TableCell>
-                      <TableCell className="font-mono text-xs text-muted-foreground">{t.id}</TableCell>
+                      <TableCell className="font-mono text-xs text-muted-foreground tabular-nums">
+                        #{t.id}
+                      </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-1.5 mb-0.5">
-                          <span
-                            className="font-medium text-sm truncate max-w-[150px] cursor-pointer text-foreground hover:text-primary hover:underline transition-colors"
+                          <button
+                            type="button"
+                            className="font-medium text-sm truncate max-w-[160px] text-foreground hover:text-primary hover:underline underline-offset-4 text-left"
                             title={`点击分析令牌 ${t.name}`}
-                            onClick={() => { setSelectedToken({ id: t.id, name: t.name }); setTokenAnalysisOpen(true) }}
+                            onClick={() => {
+                              setSelectedToken({ id: t.id, name: t.name })
+                              setTokenAnalysisOpen(true)
+                            }}
                           >
                             {t.name || '-'}
-                          </span>
+                          </button>
                           {t.group && (
-                            <span
-                              className="inline-flex items-center gap-0.5 text-[10px] leading-none px-1.5 py-0.5 rounded-full bg-primary/10 text-primary cursor-pointer hover:bg-primary/20 transition-colors whitespace-nowrap"
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-0.5 text-[10px] leading-none px-1.5 py-0.5 rounded border border-border bg-muted/50 text-muted-foreground hover:text-foreground hover:border-foreground/30 transition-colors whitespace-nowrap font-mono"
                               onClick={() => setGroupFilter(t.group)}
                               title={`筛选分组: ${t.group}`}
                             >
-                              <Tag className="w-2.5 h-2.5" />{t.group}
+                              <Tag className="w-2.5 h-2.5" />
+                              {t.group}
+                            </button>
+                          )}
+                          {t.auto_groups && (
+                            <span
+                              className="inline-flex items-center text-[10px] leading-none px-1.5 py-0.5 rounded border border-border bg-secondary text-muted-foreground whitespace-nowrap font-mono"
+                              title={`自动回退分组链: ${t.auto_groups}`}
+                            >
+                              auto:{t.auto_groups}
                             </span>
                           )}
                         </div>
-                        <code
-                          className="text-[11px] font-mono text-muted-foreground cursor-pointer hover:text-primary transition-colors"
-                          onClick={() => { setSelectedToken({ id: t.id, name: t.name }); setTokenAnalysisOpen(true) }}
+                        <button
+                          type="button"
+                          className="text-[11px] font-mono text-muted-foreground hover:text-foreground transition-colors"
+                          onClick={() => {
+                            setSelectedToken({ id: t.id, name: t.name })
+                            setTokenAnalysisOpen(true)
+                          }}
+                          title="点击打开令牌调用与来源 IP 画像"
                         >
                           {t.key}
-                        </code>
+                        </button>
                       </TableCell>
                       <TableCell>
                         {t.user_id > 0 ? (
-                          <div
-                            className="flex items-center gap-2 px-2 py-1 rounded-full bg-muted/50 hover:bg-primary/10 hover:text-primary transition-all cursor-pointer border border-transparent hover:border-primary/20 w-fit"
+                          <button
+                            type="button"
+                            className="group/u inline-flex items-center gap-2 text-left"
                             onClick={() => {
-                              setSelectedUser({ id: t.user_id, username: t.username || `用户 #${t.user_id}` })
+                              setSelectedUser({
+                                id: t.user_id,
+                                username: t.username || `用户 #${t.user_id}`,
+                              })
                               setAnalysisDialogOpen(true)
                             }}
-                            title="查看用户分析"
+                            title="查看用户分析画像"
                           >
-                            <div className="w-5 h-5 rounded-full bg-primary/10 flex items-center justify-center border border-primary/20 text-[10px] text-primary font-bold">
+                            <div className="h-6 w-6 rounded-md border border-border bg-muted/60 flex items-center justify-center text-[10px] font-semibold text-foreground shrink-0">
                               {(t.username || '#')[0]?.toUpperCase()}
                             </div>
-                            <span className="font-medium text-sm whitespace-nowrap">
+                            <span className="font-medium text-xs sm:text-sm text-foreground group-hover/u:text-primary group-hover/u:underline underline-offset-4 whitespace-nowrap">
                               {t.username || `#${t.user_id}`}
                             </span>
-                          </div>
+                          </button>
                         ) : (
-                          <span className="text-sm text-muted-foreground">-</span>
+                          <span className="text-xs text-muted-foreground">-</span>
                         )}
                       </TableCell>
                       <TableCell>{getStatusBadge(t)}</TableCell>
                       <TableCell>
-                        {getRiskBadges(t).length > 0 ? (
-                          <div className="flex flex-col items-start gap-1">{getRiskBadges(t)}</div>
+                        {risks.length > 0 ? (
+                          <div className="flex flex-wrap items-center gap-1 max-w-[180px]">
+                            {risks}
+                          </div>
                         ) : (
                           <span className="text-xs text-muted-foreground">-</span>
                         )}
                       </TableCell>
                       <TableCell className="text-center">{getIPCountCell(t)}</TableCell>
-                      <TableCell>
-                        <div className="flex flex-col text-xs">
+                      <TableCell className="text-right">
+                        <div className="flex flex-col items-end text-xs font-mono tabular-nums">
                           {t.unlimited_quota ? (
-                            <span className="font-medium text-blue-600">无限额度</span>
+                            <>
+                              <span className="font-medium text-foreground">无限额度</span>
+                              <span className="text-[11px] text-muted-foreground">
+                                已用 {formatQuota(t.used_quota)}
+                              </span>
+                            </>
                           ) : (
                             <>
-                              <span className="text-muted-foreground">总: {formatQuota(t.quota)}</span>
-                              <span className="font-medium text-green-600">已用: {formatQuota(t.used_quota)}</span>
+                              <span className="font-medium text-foreground">
+                                已用 {formatQuota(t.used_quota)}
+                              </span>
+                              <span className="text-[11px] text-muted-foreground">
+                                总额 {formatQuota(t.quota)}
+                              </span>
                             </>
                           )}
                         </div>
                       </TableCell>
-                      <TableCell className="text-[11px] text-muted-foreground whitespace-nowrap">
+                      <TableCell className="text-[11px] text-muted-foreground whitespace-nowrap tabular-nums">
                         <div className="space-y-0.5">
-                          <div><span className="opacity-60 mr-1">创建</span>{formatTimestamp(t.created_time)}</div>
-                          <div><span className="opacity-60 mr-1">使用</span>{formatTimestamp(t.accessed_time)}</div>
+                          <div>
+                            <span className="text-muted-foreground/70 mr-1.5">创建</span>
+                            {formatTimestamp(t.created_time)}
+                          </div>
+                          <div>
+                            <span className="text-muted-foreground/70 mr-1.5">使用</span>
+                            {formatTimestamp(t.accessed_time)}
+                          </div>
                           {t.expired_time > 0 && (
-                            <div className={cn('flex items-center gap-1', isTokenExpired(t.expired_time) && 'text-red-500')}>
-                              <span className={cn('opacity-60 mr-0.5', isTokenExpired(t.expired_time) && 'opacity-100')}>过期</span>
+                            <div
+                              className={cn(
+                                'flex items-center gap-1',
+                                isTokenExpired(t.expired_time) && 'text-red-600 dark:text-red-400'
+                              )}
+                            >
+                              <span className="mr-0.5 opacity-75">过期</span>
                               {formatTimestamp(t.expired_time)}
-                              {isTokenExpired(t.expired_time) && <AlertCircle className="w-3 h-3" />}
+                              {isTokenExpired(t.expired_time) && (
+                                <AlertCircle className="w-3 h-3 shrink-0" />
+                              )}
                             </div>
                           )}
                         </div>
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="text-right">
                         {t.status === 1 ? (
-                          <button
+                          <Button
+                            variant="ghost"
+                            size="sm"
                             onClick={() => batchOperate('disable', [t.id])}
                             disabled={opLoading}
-                            className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-md text-red-600 hover:bg-red-50 dark:hover:bg-red-950 transition-colors disabled:opacity-50 whitespace-nowrap"
+                            className="h-7 px-2 text-xs text-red-600 hover:bg-red-500/10 hover:text-red-600 dark:text-red-400"
                             title="禁用该令牌"
                           >
-                            <ShieldBan className="w-3.5 h-3.5 shrink-0" />禁用
-                          </button>
+                            <ShieldBan className="w-3.5 h-3.5 mr-1 shrink-0" />
+                            禁用
+                          </Button>
                         ) : t.status === 2 ? (
-                          <button
+                          <Button
+                            variant="ghost"
+                            size="sm"
                             onClick={() => batchOperate('enable', [t.id])}
                             disabled={opLoading}
-                            className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-md text-green-600 hover:bg-green-50 dark:hover:bg-green-950 transition-colors disabled:opacity-50 whitespace-nowrap"
+                            className="h-7 px-2 text-xs text-emerald-700 hover:bg-emerald-500/10 hover:text-emerald-700 dark:text-emerald-400"
                             title="重新启用该令牌"
                           >
-                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />启用
-                          </button>
+                            <ShieldCheck className="w-3.5 h-3.5 mr-1 shrink-0" />
+                            启用
+                          </Button>
                         ) : (
                           <span className="text-xs text-muted-foreground">-</span>
                         )}
                       </TableCell>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-            </>
-          )}
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </div>
 
-          {/* Pagination */}
-          {total > 0 && (
-            <div className="px-4 py-4 border-t flex items-center justify-between">
-              <div className="text-sm text-muted-foreground">
-                显示 {tokens.length} 条，共 {total} 条
-              </div>
-              <div className="flex gap-2">
-                <Button variant="outline" size="sm" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page === 1}>上一页</Button>
-                <div className="flex items-center px-2 text-sm font-medium">
-                  {page} / {totalPages}
-                </div>
-                <Button variant="outline" size="sm" onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page === totalPages}>下一页</Button>
-              </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+          <PaginationBar
+            page={page}
+            totalPages={totalPages}
+            total={total}
+            onPageChange={setPage}
+            loading={loading}
+          />
+        </>
+      )}
 
       {/* Batch Disable Dialog */}
       <TokenBatchDisableDialog
         open={batchDisableOpen}
         onOpenChange={setBatchDisableOpen}
-        onSuccess={() => { fetchTokens(); fetchStatistics() }}
+        onSuccess={() => {
+          fetchTokens()
+          fetchStatistics()
+        }}
         onOpenToken={(tokenId, tokenName) => {
           setSelectedToken({ id: tokenId, name: tokenName })
           setTokenAnalysisOpen(true)
@@ -737,7 +1034,7 @@ export function Tokens() {
         }}
       />
 
-      {/* Token Analysis Dialog */}
+      {/* Token Analysis Sheet Drawer */}
       {selectedToken && (
         <TokenAnalysisDialog
           open={tokenAnalysisOpen}
@@ -748,11 +1045,14 @@ export function Tokens() {
             setSelectedUser({ id: userId, username })
             setAnalysisDialogOpen(true)
           }}
-          onChanged={() => { fetchTokens(); fetchStatistics() }}
+          onChanged={() => {
+            fetchTokens()
+            fetchStatistics()
+          }}
         />
       )}
 
-      {/* User Analysis Dialog */}
+      {/* User Analysis Sheet Drawer */}
       {selectedUser && (
         <UserAnalysisDialog
           open={analysisDialogOpen}

@@ -195,6 +195,10 @@ func buildInsertSQL(keys []string, name string, quotas []int64, createdTime, exp
 
 // ListCodes lists redemption codes with pagination and filtering
 func ListCodes(params ListRedemptionParams) (*PaginatedRedemptions, error) {
+	startTs, endTs, err := util.ParseDateRange(params.StartDate, params.EndDate)
+	if err != nil {
+		return nil, err
+	}
 	if params.Page < 1 {
 		params.Page = 1
 	}
@@ -251,22 +255,16 @@ func ListCodes(params ListRedemptionParams) (*PaginatedRedemptions, error) {
 		}
 	}
 
-	if params.StartDate != "" {
-		ts, err := util.ParseDateToTimestampPublic(params.StartDate, false)
-		if err == nil {
-			where = append(where, fmt.Sprintf("r.created_time >= %s", db.Placeholder(argIdx)))
-			args = append(args, ts)
-			argIdx++
-		}
+	if startTs != nil {
+		where = append(where, fmt.Sprintf("r.created_time >= %s", db.Placeholder(argIdx)))
+		args = append(args, *startTs)
+		argIdx++
 	}
 
-	if params.EndDate != "" {
-		ts, err := util.ParseDateToTimestampPublic(params.EndDate, true)
-		if err == nil {
-			where = append(where, fmt.Sprintf("r.created_time <= %s", db.Placeholder(argIdx)))
-			args = append(args, ts)
-			argIdx++
-		}
+	if endTs != nil {
+		where = append(where, fmt.Sprintf("r.created_time <= %s", db.Placeholder(argIdx)))
+		args = append(args, *endTs)
+		argIdx++
 	}
 
 	whereSQL := strings.Join(where, " AND ")
@@ -361,6 +359,11 @@ func DeleteCodes(ids []int64) (int64, error) {
 
 // GetRedemptionStatistics returns aggregate stats for redemption codes
 func GetRedemptionStatistics(startDate, endDate string) (*RedemptionStatistics, error) {
+	startTs, endTs, err := util.ParseDateRange(startDate, endDate)
+	if err != nil {
+		return nil, err
+	}
+
 	db := database.Get()
 	currentTime := time.Now().Unix()
 
@@ -368,21 +371,15 @@ func GetRedemptionStatistics(startDate, endDate string) (*RedemptionStatistics, 
 	args := []interface{}{currentTime, currentTime, currentTime, currentTime}
 	argIdx := 5
 
-	if startDate != "" {
-		ts, err := util.ParseDateToTimestampPublic(startDate, false)
-		if err == nil {
-			where = append(where, fmt.Sprintf("created_time >= %s", db.Placeholder(argIdx)))
-			args = append(args, ts)
-			argIdx++
-		}
+	if startTs != nil {
+		where = append(where, fmt.Sprintf("created_time >= %s", db.Placeholder(argIdx)))
+		args = append(args, *startTs)
+		argIdx++
 	}
-	if endDate != "" {
-		ts, err := util.ParseDateToTimestampPublic(endDate, true)
-		if err == nil {
-			where = append(where, fmt.Sprintf("created_time <= %s", db.Placeholder(argIdx)))
-			args = append(args, ts)
-			argIdx++
-		}
+	if endTs != nil {
+		where = append(where, fmt.Sprintf("created_time <= %s", db.Placeholder(argIdx)))
+		args = append(args, *endTs)
+		argIdx++
 	}
 
 	whereSQL := strings.Join(where, " AND ")

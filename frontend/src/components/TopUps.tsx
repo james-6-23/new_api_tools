@@ -1,7 +1,26 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useToast } from './Toast'
 import { useAuth } from '../contexts/AuthContext'
-import { CreditCard, Loader2, RefreshCw, Copy, ExternalLink, CheckCircle2, Clock, XCircle, Search, Calendar, Filter, Download, BarChart3, ListOrdered, ShieldCheck, AlertTriangle } from 'lucide-react'
+import { useInspector } from '../contexts/InspectorContext'
+import {
+  CreditCard,
+  Loader2,
+  RefreshCw,
+  Copy,
+  ExternalLink,
+  CheckCircle2,
+  Clock,
+  XCircle,
+  Search,
+  Download,
+  BarChart3,
+  ListOrdered,
+  ShieldCheck,
+  AlertTriangle,
+  RotateCcw,
+  ArrowUpRight,
+  Filter,
+} from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card'
 import { Button } from './ui/button'
 import { Badge } from './ui/badge'
@@ -9,10 +28,33 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { Select } from './ui/select'
 import { Input } from './ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs'
+import { Skeleton, TableSkeleton } from './ui/skeleton'
+import { PageHeader, FilterToolbar, EmptyState, PaginationBar } from './ui/page-shell'
 import { StatCard } from './StatCard'
 import { TopUpAnalytics } from './TopUpAnalytics'
 import { TopUpAudit } from './TopUpAudit'
+import { TopUpDetailSheet, type TopUpRecordLite } from './TopUpDetailSheet'
+import {
+  CompletionChip,
+  DATE_PRESETS,
+  PaymentMethodChip,
+  PaymentProviderLabel,
+  copyText,
+  fmtDuration,
+  matchDatePreset,
+  resolveDatePreset,
+  topUpStatusLabel,
+  topUpStatusVariant,
+  type DatePreset,
+} from './topUpShared'
 import { cn } from '../lib/utils'
+import {
+  DATE_MIN,
+  DATE_MAX,
+  sanitizeDateInput,
+  validateSingleDate,
+  validateDateRange,
+} from '../lib/date'
 
 interface TopUpRecord {
   id: number
@@ -20,6 +62,8 @@ interface TopUpRecord {
   username: string | null
   amount: number
   money: number
+  /** 按渠道归一后的实际入账 USD（Creem 的 amount 是 raw quota） */
+  credited_usd?: number
   trade_no: string
   payment_method: string
   payment_provider: string
@@ -32,6 +76,8 @@ interface TopUpRecord {
 }
 
 interface TopUpStatistics {
+  success_credited_usd?: number
+  avg_completion_secs?: number
   total_count: number
   total_amount: number
   total_money: number
@@ -96,25 +142,13 @@ interface UserQuotaIncomeSummary {
   total_income_usd: number
 }
 
-function getStatusLabel(status: string) {
-  if (status === 'success') return '成功'
-  if (status === 'pending') return '待处理'
-  if (status === 'failed') return '失败'
-  if (status === 'expired') return '已过期'
-  if (status === 'unknown') return '未知'
-  return status || '-'
-}
-
-function getStatusVariant(status: string): 'success' | 'warning' | 'destructive' | 'outline' {
-  if (status === 'success') return 'success'
-  if (status === 'pending') return 'warning'
-  if (status === 'failed') return 'destructive'
-  return 'outline'
-}
+const getStatusLabel = topUpStatusLabel
+const getStatusVariant = topUpStatusVariant
 
 export function TopUps() {
   const { showToast } = useToast()
   const { token } = useAuth()
+  const { inspectUser } = useInspector()
 
   const [activeTab, setActiveTab] = useState<'records' | 'analytics' | 'audit'>('records')
   const [records, setRecords] = useState<TopUpRecord[]>([])
@@ -124,7 +158,7 @@ export function TopUps() {
   const [loading, setLoading] = useState(true)
   const [statsLoading, setStatsLoading] = useState(true)
   const [page, setPage] = useState(1)
-  const [pageSize] = useState(20)
+  const [pageSize, setPageSize] = useState(20)
   const [total, setTotal] = useState(0)
   const [totalPages, setTotalPages] = useState(1)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('')
@@ -138,14 +172,46 @@ export function TopUps() {
   const [exporting, setExporting] = useState(false)
   const [userIncome, setUserIncome] = useState<UserQuotaIncomeSummary | null>(null)
   const [userIncomeLoading, setUserIncomeLoading] = useState(false)
+  const [detail, setDetail] = useState<{ open: boolean; id: number | null; preview: TopUpRecordLite | null }>({
+    open: false,
+    id: null,
+    preview: null,
+  })
+
+  const openDetail = (record: TopUpRecordLite) => setDetail({ open: true, id: record.id, preview: record })
+  const activePreset = matchDatePreset(startDate, endDate)
+  const applyPreset = (preset: DatePreset) => {
+    if (activePreset === preset) {
+      setStartDate('')
+      setEndDate('')
+      return
+    }
+    const r = resolveDatePreset(preset)
+    setStartDate(r.start)
+    setEndDate(r.end)
+  }
 
   const exactUserId = parseExactUserId(usernameSearch)
+  const dateRangeError = validateDateRange(startDate, endDate)
+
+  const hasActiveFilters = Boolean(
+    statusFilter ||
+      paymentMethodFilter ||
+      paymentProviderFilter ||
+      tradeNoSearch ||
+      usernameSearch ||
+      startDate ||
+      endDate
+  )
 
   const apiUrl = import.meta.env.VITE_API_URL || ''
-  const getAuthHeaders = useCallback(() => ({
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${token}`,
-  }), [token])
+  const getAuthHeaders = useCallback(
+    () => ({
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    }),
+    [token]
+  )
 
   // Fetch payment methods/providers
   useEffect(() => {
@@ -159,24 +225,46 @@ export function TopUps() {
         const providersData = await providersRes.json()
         setPaymentMethods(methodsData.success && Array.isArray(methodsData.data) ? methodsData.data : [])
         setPaymentProviders(providersData.success && Array.isArray(providersData.data) ? providersData.data : [])
-      } catch (error) { console.error('Failed to fetch payment methods:', error) }
+      } catch (error) {
+        console.error('Failed to fetch payment methods:', error)
+      }
     }
-    fetchPaymentFilters()
+    void fetchPaymentFilters()
   }, [apiUrl, getAuthHeaders])
 
   const fetchStatistics = useCallback(async () => {
+    if (dateRangeError) return
     setStatsLoading(true)
     try {
+      // 与列表共享筛选条件（状态除外），让顶部卡片随筛选联动
       const params = new URLSearchParams()
+      if (paymentMethodFilter) params.append('payment_method', paymentMethodFilter)
+      if (paymentProviderFilter) params.append('payment_provider', paymentProviderFilter)
+      if (tradeNoSearch) params.append('trade_no', tradeNoSearch)
+      appendUserSearchParam(params, usernameSearch)
       if (startDate) params.append('start_date', startDate)
       if (endDate) params.append('end_date', endDate)
-      const response = await fetch(`${apiUrl}/api/top-ups/statistics?${params.toString()}`, { headers: getAuthHeaders() })
+      const response = await fetch(`${apiUrl}/api/top-ups/statistics?${params.toString()}`, {
+        headers: getAuthHeaders(),
+      })
       const data = await response.json()
       if (data.success) setStatistics(data.data)
     } catch (error) {
       console.error('Failed to fetch statistics:', error)
-    } finally { setStatsLoading(false) }
-  }, [apiUrl, getAuthHeaders, startDate, endDate])
+    } finally {
+      setStatsLoading(false)
+    }
+  }, [
+    apiUrl,
+    getAuthHeaders,
+    paymentMethodFilter,
+    paymentProviderFilter,
+    tradeNoSearch,
+    usernameSearch,
+    startDate,
+    endDate,
+    dateRangeError,
+  ])
 
   // 精确 user_id 筛选时拉取「实付 vs 兑换码」入账汇总
   const fetchUserIncome = useCallback(async () => {
@@ -184,6 +272,7 @@ export function TopUps() {
       setUserIncome(null)
       return
     }
+    if (dateRangeError) return
     setUserIncomeLoading(true)
     try {
       const params = new URLSearchParams({ user_id: String(exactUserId) })
@@ -201,9 +290,10 @@ export function TopUps() {
     } finally {
       setUserIncomeLoading(false)
     }
-  }, [apiUrl, getAuthHeaders, exactUserId, startDate, endDate])
+  }, [apiUrl, getAuthHeaders, exactUserId, startDate, endDate, dateRangeError])
 
   const fetchRecords = useCallback(async () => {
+    if (dateRangeError) return
     setLoading(true)
     try {
       const params = new URLSearchParams({ page: page.toString(), page_size: pageSize.toString() })
@@ -215,24 +305,55 @@ export function TopUps() {
       if (startDate) params.append('start_date', startDate)
       if (endDate) params.append('end_date', endDate)
 
-      const response = await fetch(`${apiUrl}/api/top-ups?${params.toString()}`, { headers: getAuthHeaders() })
+      const response = await fetch(`${apiUrl}/api/top-ups?${params.toString()}`, {
+        headers: getAuthHeaders(),
+      })
       const data = await response.json()
       if (data.success) {
         const result: PaginatedResponse = data.data
         setRecords(Array.isArray(result?.items) ? result.items : [])
         setTotal(typeof result?.total === 'number' ? result.total : 0)
         setTotalPages(typeof result?.total_pages === 'number' ? result.total_pages : 1)
-      } else { showToast('error', data.error?.message || '获取充值记录失败') }
+      } else {
+        showToast('error', data.error?.message || '获取充值记录失败')
+      }
     } catch (error) {
       showToast('error', '网络错误，请重试')
       console.error('Failed to fetch records:', error)
-    } finally { setLoading(false) }
-  }, [apiUrl, getAuthHeaders, page, pageSize, statusFilter, paymentMethodFilter, paymentProviderFilter, tradeNoSearch, usernameSearch, startDate, endDate, showToast])
+    } finally {
+      setLoading(false)
+    }
+  }, [
+    apiUrl,
+    getAuthHeaders,
+    page,
+    pageSize,
+    statusFilter,
+    paymentMethodFilter,
+    paymentProviderFilter,
+    tradeNoSearch,
+    usernameSearch,
+    startDate,
+    endDate,
+    dateRangeError,
+    showToast,
+  ])
 
-  useEffect(() => { fetchRecords() }, [fetchRecords])
-  useEffect(() => { fetchStatistics() }, [fetchStatistics])
-  useEffect(() => { fetchUserIncome() }, [fetchUserIncome])
-  useEffect(() => { setPage(1) }, [statusFilter, paymentMethodFilter, paymentProviderFilter, tradeNoSearch, usernameSearch, startDate, endDate])
+  useEffect(() => {
+    void fetchRecords()
+  }, [fetchRecords])
+
+  useEffect(() => {
+    void fetchStatistics()
+  }, [fetchStatistics])
+
+  useEffect(() => {
+    void fetchUserIncome()
+  }, [fetchUserIncome])
+
+  useEffect(() => {
+    setPage(1)
+  }, [statusFilter, paymentMethodFilter, paymentProviderFilter, tradeNoSearch, usernameSearch, startDate, endDate])
 
   const handleRefresh = async () => {
     setRefreshing(true)
@@ -241,10 +362,28 @@ export function TopUps() {
     showToast('success', '数据已刷新')
   }
 
+  const handleResetFilters = () => {
+    setStatusFilter('')
+    setPaymentMethodFilter('')
+    setPaymentProviderFilter('')
+    setTradeNoSearch('')
+    setUsernameSearch('')
+    setStartDate('')
+    setEndDate('')
+  }
+
+  const handleToggleStatus = (nextStatus: StatusFilter) => {
+    setStatusFilter((prev) => (prev === nextStatus ? '' : nextStatus))
+  }
+
   // 复用记录 tab 的过滤条件导出 CSV。
   // 当筛选为精确 user_id 时，后端导出含兑换码标注 + 剔除兑换后的统计摘要。
   const handleExport = async () => {
     if (exporting) return
+    if (dateRangeError) {
+      showToast('error', dateRangeError)
+      return
+    }
     setExporting(true)
     try {
       const params = new URLSearchParams()
@@ -257,7 +396,7 @@ export function TopUps() {
       if (endDate) params.append('end_date', endDate)
 
       const response = await fetch(`${apiUrl}/api/top-ups/export?${params.toString()}`, {
-        headers: { 'Authorization': `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}` },
       })
 
       const contentType = response.headers.get('Content-Type') || ''
@@ -266,16 +405,18 @@ export function TopUps() {
         try {
           const errBody = await response.json()
           msg = errBody?.error?.message || errBody?.message || msg
-        } catch { /* not JSON */ }
+        } catch {
+          /* not JSON */
+        }
         showToast('error', msg)
         return
       }
 
       const blob = await response.blob()
-      // 文件名优先取响应头里的，落空再用本地时间
-      let filename = exactUserId != null
-        ? `user_${exactUserId}_quota_income_${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.csv`
-        : `top_ups_${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.csv`
+      let filename =
+        exactUserId != null
+          ? `user_${exactUserId}_quota_income_${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.csv`
+          : `top_ups_${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.csv`
       const cd = response.headers.get('Content-Disposition') || ''
       const match = cd.match(/filename="?([^"]+)"?/)
       if (match) filename = match[1]
@@ -292,7 +433,7 @@ export function TopUps() {
         'success',
         exactUserId != null
           ? '用户额度明细已导出（含兑换码标注，实付已剔除兑换）'
-          : '导出已开始下载',
+          : '导出已开始下载'
       )
     } catch (error) {
       console.error('Export failed:', error)
@@ -302,470 +443,666 @@ export function TopUps() {
     }
   }
 
-  const formatTimestamp = (ts: number) => ts ? new Date(ts * 1000).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '-'
-  const formatAmount = (amount: number) => amount.toFixed(2)
-  const formatMoney = (money: number) => `¥${money.toFixed(2)}`
+  const copyTradeNo = async (tradeNo: string) => {
+    try {
+      await copyText(tradeNo)
+      showToast('success', '交易号已复制')
+    } catch {
+      showToast('error', '复制失败')
+    }
+  }
+
+  const formatTimestamp = (ts: number) =>
+    ts
+      ? new Date(ts * 1000).toLocaleString('zh-CN', {
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : '-'
+  const formatAmount = (amount: number) => (amount || 0).toFixed(2)
+  const formatMoney = (money: number) =>
+    `¥${(money || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-500">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h2 className="text-3xl font-bold tracking-tight">充值记录</h2>
-          <p className="text-muted-foreground mt-1">
-            查看充值历史 · 实付金额为用户实际支付，获得额度为入账额度
-          </p>
-        </div>
-        <div className="flex items-center gap-3 flex-wrap">
-          <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing || loading} className="h-9">
-            <RefreshCw className={cn("h-4 w-4 mr-2", refreshing && "animate-spin")} />
-            刷新
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleExport}
-            disabled={exporting}
-            className="h-9"
-            title={exactUserId != null
-              ? '导出该用户充值+兑换码明细（CSV 标注类型，实付剔除兑换额度）'
-              : '按当前筛选导出 CSV；输入用户 ID 可导出含兑换码标注的用户明细'}
-          >
-            {exporting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
-            {exporting
-              ? '导出中...'
-              : exactUserId != null
-                ? '导出用户明细'
-                : '导出 CSV'}
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => window.open('https://credit.linux.do/home', '_blank')} className="h-9">
-            <ExternalLink className="h-4 w-4 mr-2" />
-            LINUX DO Credit
-          </Button>
-        </div>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="充值管理"
+        description="追踪用户充值订单流水、经营收益趋势与支付渠道异常审计"
+        actions={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleRefresh}
+              disabled={refreshing || loading}
+              className="h-8 gap-1.5 text-xs"
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
+              刷新
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExport}
+              disabled={exporting}
+              className="h-8 gap-1.5 text-xs"
+              title={
+                exactUserId != null
+                  ? '导出该用户充值+兑换码明细（CSV 标注类型，实付剔除兑换额度）'
+                  : '按当前筛选导出 CSV；输入用户 ID 可导出含兑换码标注的用户明细'
+              }
+            >
+              {exporting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              {exporting ? '导出中...' : exactUserId != null ? '导出用户明细' : '导出 CSV'}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => window.open('https://credit.linux.do/home', '_blank')}
+              className="h-8 gap-1.5 text-xs"
+            >
+              <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
+              LINUX DO Credit
+            </Button>
+          </>
+        }
+      />
 
-      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'records' | 'analytics' | 'audit')} className="w-full">
-        <TabsList className="grid w-full max-w-xl grid-cols-3">
-          <TabsTrigger value="records" className="gap-2">
-            <ListOrdered className="h-4 w-4" />
-            记录
+      <Tabs
+        value={activeTab}
+        onValueChange={(v) => setActiveTab(v as 'records' | 'analytics' | 'audit')}
+        className="w-full"
+      >
+        <TabsList>
+          <TabsTrigger value="records" className="gap-1.5">
+            <ListOrdered className="h-3.5 w-3.5" />
+            订单流水
           </TabsTrigger>
-          <TabsTrigger value="analytics" className="gap-2">
-            <BarChart3 className="h-4 w-4" />
-            分析
+          <TabsTrigger value="analytics" className="gap-1.5">
+            <BarChart3 className="h-3.5 w-3.5" />
+            收益分析
           </TabsTrigger>
-          <TabsTrigger value="audit" className="gap-2">
-            <ShieldCheck className="h-4 w-4" />
-            审计
+          <TabsTrigger value="audit" className="gap-1.5">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            渠道审计
           </TabsTrigger>
         </TabsList>
 
-        {/* forceMount + data-state hide：让"记录"tab 的状态/分页/筛选在切换 tab 时不丢，
-            重新切回不会触发重新 fetch（fetchRecords 依赖未变）。 */}
-        <TabsContent value="records" forceMount className="data-[state=inactive]:hidden mt-6 space-y-6">
-          {/* Statistics Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-            <StatCard
-              title="成功充值"
-              value={statsLoading ? '-' : `${statistics?.success_count || 0} 笔`}
-              subValue={statsLoading ? '-' : `${formatMoney(statistics?.success_money || 0)}`}
-              icon={CheckCircle2}
-              color="green"
-              className="border-l-4 border-l-green-500"
-              onClick={() => setStatusFilter('success')}
-            />
-            <StatCard
-              title="待处理"
-              value={statsLoading ? '-' : `${statistics?.pending_count || 0} 笔`}
-              subValue={statsLoading ? '-' : `${formatMoney(statistics?.pending_money || 0)}`}
-              icon={Clock}
-              color="yellow"
-              className="border-l-4 border-l-yellow-500"
-              onClick={() => setStatusFilter('pending')}
-            />
-            <StatCard
-              title="充值失败"
-              value={statsLoading ? '-' : `${statistics?.failed_count || 0} 笔`}
-              subValue={statsLoading ? '-' : `${formatMoney(statistics?.failed_money || 0)}`}
-              icon={XCircle}
-              color="red"
-              className="border-l-4 border-l-red-500"
-              onClick={() => setStatusFilter('failed')}
-            />
-            <StatCard
-              title="已过期"
-              value={statsLoading ? '-' : `${statistics?.expired_count || 0} 笔`}
-              subValue={statsLoading ? '-' : `${formatMoney(statistics?.expired_money || 0)}`}
-              icon={AlertTriangle}
-              color="gray"
-              className="border-l-4 border-l-slate-500"
-              onClick={() => setStatusFilter('expired')}
-            />
-          </div>
+        {/* forceMount + data-state hide：切换 tab 保持状态与分页不丢失 */}
+        <TabsContent
+          value="records"
+          forceMount
+          className="data-[state=inactive]:hidden mt-4 space-y-4"
+        >
+          {/* Row 1: KPI Bento Cards */}
+          {statsLoading && !statistics ? (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <Skeleton key={i} className="h-24" />
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <StatCard
+                title="成功充值"
+                value={`${(statistics?.success_count || 0).toLocaleString('zh-CN')} 笔`}
+                subValue={formatMoney(statistics?.success_money || 0)}
+                icon={CheckCircle2}
+                color="emerald"
+                className={cn(statusFilter === 'success' && 'border-foreground/40 bg-accent/30')}
+                onClick={() => handleToggleStatus('success')}
+              />
+              <StatCard
+                title="待处理"
+                value={`${(statistics?.pending_count || 0).toLocaleString('zh-CN')} 笔`}
+                subValue={formatMoney(statistics?.pending_money || 0)}
+                icon={Clock}
+                color="amber"
+                className={cn(statusFilter === 'pending' && 'border-foreground/40 bg-accent/30')}
+                onClick={() => handleToggleStatus('pending')}
+              />
+              <StatCard
+                title="充值失败"
+                value={`${(statistics?.failed_count || 0).toLocaleString('zh-CN')} 笔`}
+                subValue={formatMoney(statistics?.failed_money || 0)}
+                icon={XCircle}
+                color="red"
+                className={cn(statusFilter === 'failed' && 'border-foreground/40 bg-accent/30')}
+                onClick={() => handleToggleStatus('failed')}
+              />
+              <StatCard
+                title="已过期"
+                value={`${(statistics?.expired_count || 0).toLocaleString('zh-CN')} 笔`}
+                subValue={formatMoney(statistics?.expired_money || 0)}
+                icon={AlertTriangle}
+                color="gray"
+                className={cn(statusFilter === 'expired' && 'border-foreground/40 bg-accent/30')}
+                onClick={() => handleToggleStatus('expired')}
+              />
+            </div>
+          )}
 
-          {/* Total Stats Summary —— 仅统计成功充值（不含待处理 / 失败） */}
-          <Card className="bg-muted/30 border-dashed">
-            <CardContent className="p-4 flex flex-wrap gap-x-8 gap-y-2 text-sm">
-              <div className="flex items-center gap-2">
-                <span className="text-muted-foreground">成功充值:</span>
-                <span className="font-semibold">{statsLoading ? '-' : statistics?.success_count || 0} 笔</span>
-              </div>
-              <div className="flex items-center gap-2" title="成功充值订单的用户实付金额合计">
-                <span className="text-muted-foreground">实付金额:</span>
-                <span className="font-semibold text-primary">{statsLoading ? '-' : formatMoney(statistics?.success_money || 0)}</span>
-              </div>
-              <div className="flex items-center gap-2" title="成功充值后用户获得的额度合计">
-                 <span className="text-muted-foreground">获得额度:</span>
-                 <span className="font-semibold text-green-600">{statsLoading ? '-' : formatAmount(statistics?.success_amount || 0)} USD</span>
-              </div>
-              {(statistics?.unknown_count || 0) > 0 && (
-                <div className="flex items-center gap-2">
-                  <span className="text-muted-foreground">未知状态:</span>
-                  <button className="font-semibold text-amber-600 hover:underline" onClick={() => setStatusFilter('unknown')}>
-                    {statistics?.unknown_count || 0} 笔
+          {/* Row 2: Telemetry Summary Strip —— 与上方状态卡互补，不重复展示成功笔数/金额 */}
+          {statsLoading && !statistics ? (
+            <Skeleton className="h-16 w-full" />
+          ) : (
+            (() => {
+              const totalCount = statistics?.total_count || 0
+              const successCount = statistics?.success_count || 0
+              const successRate = totalCount > 0 ? (successCount / totalCount) * 100 : 0
+              const aov = successCount > 0 ? (statistics?.success_money || 0) / successCount : 0
+              const credited = statistics?.success_credited_usd ?? statistics?.success_amount ?? 0
+              const avgSecs = statistics?.avg_completion_secs || 0
+              return (
+                <Card className="overflow-hidden">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border">
+                    <div className="px-4 py-3" title="成功订单 / 全部订单">
+                      <div className="text-[11px] font-medium text-muted-foreground">支付成功率</div>
+                      <div className="mt-0.5 flex items-baseline gap-2">
+                        <span
+                          className={cn(
+                            'text-base font-semibold tabular-nums',
+                            totalCount === 0
+                              ? 'text-foreground'
+                              : successRate >= 80
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : successRate >= 50
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                          )}
+                        >
+                          {successRate.toFixed(1)}%
+                        </span>
+                        <span className="text-[11px] text-muted-foreground tabular-nums">
+                          {successCount.toLocaleString('zh-CN')} / {totalCount.toLocaleString('zh-CN')}
+                          {(statistics?.unknown_count || 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleStatus('unknown')}
+                              className="ml-1.5 font-medium text-amber-600 dark:text-amber-400 hover:underline"
+                            >
+                              {statistics?.unknown_count} 未知
+                            </button>
+                          )}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-1 w-full rounded-full bg-muted overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-emerald-500/80 transition-all"
+                          style={{ width: `${Math.min(100, successRate)}%` }}
+                        />
+                      </div>
+                    </div>
+                    <div className="px-4 py-3" title="成功充值实付金额 / 成功笔数">
+                      <div className="text-[11px] font-medium text-muted-foreground">平均客单价</div>
+                      <div className="mt-0.5 text-base font-semibold tabular-nums">{formatMoney(aov)}</div>
+                      <div className="text-[11px] text-muted-foreground">仅统计成功订单</div>
+                    </div>
+                    <div className="px-4 py-3" title="成功订单按渠道归一后的实际入账额度（Creem 已从 raw quota 换算）">
+                      <div className="text-[11px] font-medium text-muted-foreground">累计入账额度</div>
+                      <div className="mt-0.5 text-base font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                        ${formatAmount(credited)}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground tabular-nums">
+                        {credited > 0 ? `折合 ¥${((statistics?.success_money || 0) / credited).toFixed(2)} / $1` : '—'}
+                      </div>
+                    </div>
+                    <div className="px-4 py-3" title="成功订单从创建到完成的平均耗时">
+                      <div className="text-[11px] font-medium text-muted-foreground">平均到账耗时</div>
+                      <div className="mt-0.5 text-base font-semibold tabular-nums">{fmtDuration(avgSecs)}</div>
+                      <div className="text-[11px] text-muted-foreground">下单 → 支付完成</div>
+                    </div>
+                  </div>
+                </Card>
+              )
+            })()
+          )}
+
+          {/* Single-User Income Breakdown (shown when filtering by exact user_id) */}
+          {exactUserId != null && (
+            <Card className="overflow-hidden">
+              <CardHeader className="py-3 px-4 border-b border-border bg-muted/20 flex-row items-center justify-between space-y-0 gap-3 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <CardTitle className="text-xs font-semibold">单用户入账对账</CardTitle>
+                  <button
+                    type="button"
+                    onClick={() => inspectUser(exactUserId, userIncome?.username || undefined)}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-xs font-medium hover:border-foreground/30 transition-colors"
+                    title="打开右侧用户详情抽屉"
+                  >
+                    <span>{userIncome?.username || `用户 #${exactUserId}`}</span>
+                    <span className="text-muted-foreground font-mono tabular-nums">#{exactUserId}</span>
+                    <ArrowUpRight className="h-3 w-3 text-muted-foreground" />
                   </button>
                 </div>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* 单用户：实付 vs 兑换码统计（输入用户 ID 后显示） */}
-          {exactUserId != null && (
-            <Card className="border-primary/20 bg-primary/5">
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base font-medium flex items-center justify-between gap-2 flex-wrap">
-                  <span>
-                    用户额度入账统计
-                    {userIncome?.username ? (
-                      <span className="text-muted-foreground font-normal ml-2">
-                        {userIncome.username} (ID: {exactUserId})
-                      </span>
-                    ) : (
-                      <span className="text-muted-foreground font-normal ml-2">ID: {exactUserId}</span>
-                    )}
-                  </span>
-                  <Button
-                    variant="default"
-                    size="sm"
-                    onClick={handleExport}
-                    disabled={exporting}
-                    className="h-8"
-                  >
-                    {exporting ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Download className="h-3.5 w-3.5 mr-1.5" />}
-                    导出用户明细
-                  </Button>
-                </CardTitle>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleExport}
+                  disabled={exporting}
+                  className="h-7 px-2.5 text-xs gap-1.5"
+                >
+                  {exporting ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Download className="h-3 w-3" />
+                  )}
+                  导出对账明细
+                </Button>
               </CardHeader>
-              <CardContent className="pt-0">
+              <CardContent className="p-0">
                 {userIncomeLoading ? (
-                  <div className="flex items-center gap-2 text-sm text-muted-foreground py-2">
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    加载用户入账统计...
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 p-4">
+                    {Array.from({ length: 6 }).map((_, idx) => (
+                      <Skeleton key={idx} className="h-16" />
+                    ))}
                   </div>
                 ) : userIncome ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 text-sm">
-                    <div className="rounded-lg border bg-background/80 p-3 space-y-1">
-                      <div className="text-xs text-muted-foreground">成功充值</div>
-                      <div className="font-semibold text-lg">{userIncome.paid_count} 笔</div>
-                      <div className="text-xs text-muted-foreground">在线充值成功单</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-border">
+                    <div className="px-4 py-3 space-y-0.5">
+                      <div className="text-[11px] text-muted-foreground">在线成功充值</div>
+                      <div className="text-base font-semibold tabular-nums">{userIncome.paid_count} 笔</div>
+                      <div className="text-[11px] text-muted-foreground">已支付完成单</div>
                     </div>
-                    <div className="rounded-lg border border-primary/30 bg-primary/5 p-3 space-y-1">
-                      <div className="text-xs text-muted-foreground">实付金额</div>
-                      <div className="font-semibold text-lg text-primary">
+                    <div className="px-4 py-3 space-y-0.5">
+                      <div className="text-[11px] text-muted-foreground">实付金额合计</div>
+                      <div className="text-base font-semibold tabular-nums text-foreground">
                         {formatMoney(userIncome.paid_money)}
                       </div>
-                      <div className="text-xs text-muted-foreground">用户实际支付合计</div>
+                      <div className="text-[11px] text-muted-foreground">剔除兑换码</div>
                     </div>
-                    <div className="rounded-lg border border-amber-200 bg-amber-50/80 dark:bg-amber-950/20 dark:border-amber-900 p-3 space-y-1">
-                      <div className="text-xs text-muted-foreground">未成功充值</div>
-                      <div className="font-semibold text-lg text-amber-700 dark:text-amber-400">
+                    <div className="px-4 py-3 space-y-0.5">
+                      <div className="text-[11px] text-muted-foreground">未成功订单</div>
+                      <div className="text-base font-semibold tabular-nums text-amber-600 dark:text-amber-400">
                         {userIncome.unsuccess_count ?? 0} 笔
                       </div>
-                      <div className="text-muted-foreground">
-                        金额 {formatMoney(userIncome.unsuccess_money ?? 0)}
-                      </div>
-                      <div className="text-xs text-muted-foreground">待处理 + 已过期</div>
-                    </div>
-                    <div className="rounded-lg border bg-background/80 p-3 space-y-1">
-                      <div className="text-xs text-muted-foreground">兑换码使用</div>
-                      <div className="font-semibold text-lg text-amber-600">{userIncome.redemption_count} 次</div>
-                      <div className="text-muted-foreground">
-                        获得额度 {formatAmount(userIncome.redemption_quota_usd)} USD
-                        <span className="text-xs ml-1">（不计入实付）</span>
+                      <div className="text-[11px] text-muted-foreground tabular-nums">
+                        {formatMoney(userIncome.unsuccess_money ?? 0)} (待付+过期)
                       </div>
                     </div>
-                    <div className="rounded-lg border border-green-200 bg-green-50/80 dark:bg-green-950/20 dark:border-green-900 p-3 space-y-1">
-                      <div className="text-xs text-muted-foreground">在线充值获得额度</div>
-                      <div className="font-semibold text-lg text-green-700 dark:text-green-400">
-                        {formatAmount(userIncome.net_paid_amount_usd)} USD
-                      </div>
-                      <div className="text-xs text-muted-foreground">
-                        仅在线充值成功单 · 不含兑换码
+                    <div className="px-4 py-3 space-y-0.5">
+                      <div className="text-[11px] text-muted-foreground">兑换码核销</div>
+                      <div className="text-base font-semibold tabular-nums">{userIncome.redemption_count} 次</div>
+                      <div className="text-[11px] text-muted-foreground tabular-nums">
+                        ${formatAmount(userIncome.redemption_quota_usd)} (非实付)
                       </div>
                     </div>
-                    <div className="rounded-lg border bg-background/80 p-3 space-y-1">
-                      <div className="text-xs text-muted-foreground">总入账额度（含兑换）</div>
-                      <div className="font-semibold text-lg">{formatAmount(userIncome.total_income_usd)} USD</div>
-                      <div className="text-xs text-muted-foreground">在线充值额度 + 兑换码额度</div>
+                    <div className="px-4 py-3 space-y-0.5">
+                      <div className="text-[11px] text-muted-foreground">在线充值额度</div>
+                      <div className="text-base font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                        ${formatAmount(userIncome.net_paid_amount_usd)}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">仅在线充值入账</div>
+                    </div>
+                    <div className="px-4 py-3 space-y-0.5">
+                      <div className="text-[11px] text-muted-foreground">总入账额度</div>
+                      <div className="text-base font-semibold tabular-nums">
+                        ${formatAmount(userIncome.total_income_usd)}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">充值 + 兑换码</div>
                     </div>
                   </div>
                 ) : (
-                  <p className="text-sm text-muted-foreground py-2">暂无该用户的入账数据</p>
+                  <div className="px-4 py-6 text-xs text-muted-foreground text-center">
+                    暂无该用户的入账统计数据
+                  </div>
                 )}
               </CardContent>
             </Card>
           )}
 
-          {/* Filters */}
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base font-medium flex items-center gap-2">
-                <Filter className="w-4 h-4" />
-                筛选条件
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-4">
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground">状态</label>
-                  <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}>
-                    <option value="">全部状态</option>
-                    <option value="success">成功</option>
-                    <option value="pending">待处理</option>
-                    <option value="failed">失败</option>
-                    <option value="expired">已过期</option>
-                    <option value="unknown">未知</option>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground">支付渠道</label>
-                  <Select value={paymentProviderFilter} onChange={(e) => setPaymentProviderFilter(e.target.value)}>
-                    <option value="">全部渠道</option>
-                    {paymentProviders.map((provider) => (
-                      <option key={provider} value={provider}>{provider}</option>
-                    ))}
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground">支付方式</label>
-                  <Select value={paymentMethodFilter} onChange={(e) => setPaymentMethodFilter(e.target.value)}>
-                    <option value="">全部方式</option>
-                    {paymentMethods.map((method) => (
-                      <option key={method} value={method}>{method}</option>
-                    ))}
-                  </Select>
-                </div>
-                <div className="space-y-1 lg:col-span-2">
-                  <label className="text-xs font-medium text-muted-foreground">交易号搜索</label>
-                  <div className="relative">
-                    <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      type="text"
-                      value={tradeNoSearch}
-                      onChange={(e) => setTradeNoSearch(e.target.value)}
-                      placeholder="完整账单号精确查 / 片段模糊查"
-                      className="pl-9 font-mono"
-                      spellCheck={false}
-                      autoComplete="off"
-                    />
-                  </div>
-                </div>
-                <div className="space-y-1 lg:col-span-2">
-                  <label className="text-xs font-medium text-muted-foreground">用户搜索</label>
-                  <div className="relative">
-                    <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      type="text"
-                      value={usernameSearch}
-                      onChange={(e) => setUsernameSearch(e.target.value)}
-                      placeholder="用户名模糊查 / 用户ID精确查"
-                      className="pl-9"
-                      spellCheck={false}
-                      autoComplete="off"
-                    />
-                  </div>
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground">开始日期</label>
-                  <div className="relative">
-                    <Calendar className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                    <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="pl-9" />
-                  </div>
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground">结束日期</label>
-                  <div className="relative">
-                    <Calendar className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                    <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="pl-9" />
-                  </div>
-                </div>
-              </div>
-              <div className="mt-4 flex justify-end">
-                <Button variant="ghost" size="sm" onClick={() => { setStatusFilter(''); setPaymentMethodFilter(''); setPaymentProviderFilter(''); setTradeNoSearch(''); setUsernameSearch(''); setStartDate(''); setEndDate('') }} className="text-muted-foreground hover:text-foreground">
-                  重置筛选
+          {/* Row 3: Compact Filter Toolbar */}
+          <FilterToolbar
+            rightSlot={
+              hasActiveFilters ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleResetFilters}
+                  className="h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground gap-1"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  重置
                 </Button>
-              </div>
-            </CardContent>
-          </Card>
+              ) : undefined
+            }
+          >
+            <div className="relative w-full sm:w-48">
+              <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
+              <Input
+                type="text"
+                value={usernameSearch}
+                onChange={(e) => setUsernameSearch(e.target.value)}
+                placeholder="用户名 / 用户ID精确查"
+                className="h-8 pl-8 text-xs"
+                spellCheck={false}
+                autoComplete="off"
+              />
+            </div>
 
-          {/* Records Table */}
-          <Card>
-            <CardContent className="p-0">
-              {loading ? (
-                <div className="flex justify-center items-center py-20">
-                  <Loader2 className="h-10 w-10 animate-spin text-primary" />
-                </div>
-              ) : records.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-20 text-center">
-                  <div className="bg-muted/50 p-4 rounded-full mb-4">
-                    <CreditCard className="h-8 w-8 text-muted-foreground" />
-                  </div>
-                  <h3 className="text-lg font-medium">暂无记录</h3>
-                  <p className="text-muted-foreground mt-1 max-w-sm">
-                    没有找到符合条件的充值记录。请尝试调整筛选条件或等待用户充值。
-                  </p>
-                </div>
-              ) : (
-                <div className="rounded-md border-t border-b sm:border-0">
-                  <Table>
-                    <TableHeader className="bg-muted/50">
-                      <TableRow>
-                        <TableHead className="w-[80px]">ID</TableHead>
-                        <TableHead>用户</TableHead>
-                        <TableHead title="用户实际支付的金额（top_ups.money）">实付金额 (CNY)</TableHead>
-                        <TableHead title="用户充值后获得的额度（top_ups.amount，USD）">获得额度 (USD)</TableHead>
-                        <TableHead>交易号</TableHead>
-                        <TableHead>支付渠道</TableHead>
-                        <TableHead>状态</TableHead>
-                        <TableHead>异常</TableHead>
-                        <TableHead>时间</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {records.map((record) => (
-                        <TableRow key={record.id} className="hover:bg-muted/50">
-                          <TableCell className="font-mono text-xs text-muted-foreground">{record.id}</TableCell>
-                          <TableCell>
-                            <div className="flex flex-col">
-                              <span className="font-medium">{record.username || '未知用户'}</span>
+            <div className="relative w-full sm:w-48">
+              <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
+              <Input
+                type="text"
+                value={tradeNoSearch}
+                onChange={(e) => setTradeNoSearch(e.target.value)}
+                placeholder="交易号精确/模糊搜索"
+                className="h-8 pl-8 text-xs font-mono"
+                spellCheck={false}
+                autoComplete="off"
+              />
+            </div>
+
+            <Select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+              className="h-8 text-xs w-[112px]"
+            >
+              <option value="">全部状态</option>
+              <option value="success">成功</option>
+              <option value="pending">待处理</option>
+              <option value="failed">失败</option>
+              <option value="expired">已过期</option>
+              <option value="unknown">未知</option>
+            </Select>
+
+            <Select
+              value={paymentProviderFilter}
+              onChange={(e) => setPaymentProviderFilter(e.target.value)}
+              className="h-8 text-xs w-[124px]"
+            >
+              <option value="">全部渠道</option>
+              {paymentProviders.map((provider) => (
+                <option key={provider} value={provider}>
+                  {provider}
+                </option>
+              ))}
+            </Select>
+
+            <Select
+              value={paymentMethodFilter}
+              onChange={(e) => setPaymentMethodFilter(e.target.value)}
+              className="h-8 text-xs w-[124px]"
+            >
+              <option value="">全部方式</option>
+              {paymentMethods.map((method) => (
+                <option key={method} value={method}>
+                  {method}
+                </option>
+              ))}
+            </Select>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Input
+                type="date"
+                min={DATE_MIN}
+                max={endDate && !validateSingleDate(endDate) ? endDate : DATE_MAX}
+                value={startDate}
+                onChange={(e) => setStartDate(sanitizeDateInput(e.target.value))}
+                className={cn(
+                  'h-8 text-xs w-[136px] tabular-nums',
+                  dateRangeError && 'border-destructive focus-visible:ring-destructive'
+                )}
+                title="开始日期 (1970–2099)"
+              />
+              <span className="text-xs text-muted-foreground">至</span>
+              <Input
+                type="date"
+                min={startDate && !validateSingleDate(startDate) ? startDate : DATE_MIN}
+                max={DATE_MAX}
+                value={endDate}
+                onChange={(e) => setEndDate(sanitizeDateInput(e.target.value))}
+                className={cn(
+                  'h-8 text-xs w-[136px] tabular-nums',
+                  dateRangeError && 'border-destructive focus-visible:ring-destructive'
+                )}
+                title="结束日期 (1970–2099)"
+              />
+              {dateRangeError && (
+                <span className="text-xs text-destructive font-medium">{dateRangeError}</span>
+              )}
+            </div>
+
+            <div className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5 h-8">
+              {DATE_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => applyPreset(p.id)}
+                  aria-pressed={activePreset === p.id}
+                  className={cn(
+                    'px-2 h-7 text-[11px] font-medium rounded transition-colors whitespace-nowrap',
+                    activePreset === p.id
+                      ? 'bg-card text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </FilterToolbar>
+
+          {/* Row 4: Records Table */}
+          {loading ? (
+            <TableSkeleton rows={8} columns={8} />
+          ) : records.length === 0 ? (
+            <EmptyState
+              icon={CreditCard}
+              title="暂无充值记录"
+              description="没有找到符合筛选条件的充值订单，请尝试调整筛选条件"
+              action={
+                hasActiveFilters ? (
+                  <Button variant="outline" size="sm" onClick={handleResetFilters} className="h-8 text-xs">
+                    清除筛选条件
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            <>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-[72px]">ID</TableHead>
+                    <TableHead>用户</TableHead>
+                    <TableHead className="text-right" title="用户实际支付的金额（top_ups.money）">
+                      实付 (CNY)
+                    </TableHead>
+                    <TableHead className="text-right" title="按支付渠道归一后的实际入账额度（Creem 的 amount 为 raw quota，已换算）">
+                      入账额度 (USD)
+                    </TableHead>
+                    <TableHead>交易号</TableHead>
+                    <TableHead>支付渠道</TableHead>
+                    <TableHead>状态</TableHead>
+                    <TableHead>异常标记</TableHead>
+                    <TableHead className="text-right">时间</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {records.map((record) => {
+                    const bucket = record.status_bucket || record.status
+                    return (
+                      <TableRow
+                        key={record.id}
+                        className="cursor-pointer"
+                        onClick={(e) => {
+                          // 行内按钮（用户/筛选/复制）自行处理，不触发详情抽屉
+                          if ((e.target as HTMLElement).closest('button')) return
+                          openDetail(record)
+                        }}
+                      >
+                        <TableCell className="font-mono text-xs tabular-nums">
+                          <button
+                            type="button"
+                            onClick={() => openDetail(record)}
+                            className="text-muted-foreground hover:text-primary hover:underline underline-offset-2"
+                            title="查看订单详情"
+                          >
+                            #{record.id}
+                          </button>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-col gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => inspectUser(record.user_id, record.username || undefined)}
+                              className="group inline-flex items-center gap-1 text-left font-medium text-foreground hover:text-primary transition-colors w-fit"
+                              title="点击查看用户详情抽屉"
+                            >
+                              <span className="truncate max-w-[140px]">
+                                {record.username || `用户 #${record.user_id}`}
+                              </span>
+                              <ArrowUpRight className="h-3 w-3 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                            </button>
+                            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                              <span className="font-mono tabular-nums">ID: {record.user_id}</span>
                               <button
                                 type="button"
-                                className="text-xs text-muted-foreground hover:text-primary text-left w-fit"
-                                title="按此用户 ID 筛选"
                                 onClick={() => setUsernameSearch(String(record.user_id))}
+                                className="inline-flex items-center gap-0.5 hover:text-foreground transition-colors"
+                                title="按此用户 ID 筛选订单与对账汇总"
                               >
-                                ID: {record.user_id}
+                                <Filter className="h-2.5 w-2.5" />
+                                <span>筛选</span>
                               </button>
                             </div>
-                          </TableCell>
-                          <TableCell className="font-medium text-primary" title="用户实际支付金额">
-                            {formatMoney(record.money)}
-                          </TableCell>
-                          <TableCell className="font-medium text-green-600" title="用户获得额度">
-                            {formatAmount(record.amount)}
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex items-center gap-1 max-w-[200px]">
-                              <span className="font-mono text-xs text-muted-foreground truncate" title={record.trade_no}>
+                          </div>
+                        </TableCell>
+                        <TableCell
+                          className="text-right font-mono font-medium tabular-nums text-foreground"
+                          title="用户实际支付金额"
+                        >
+                          {formatMoney(record.money)}
+                        </TableCell>
+                        <TableCell
+                          className="text-right font-mono font-medium tabular-nums text-emerald-600 dark:text-emerald-400"
+                          title={
+                            record.credited_usd !== undefined && record.credited_usd !== record.amount
+                              ? `原始 amount = ${record.amount}（已按渠道换算）`
+                              : '用户获得额度'
+                          }
+                        >
+                          ${formatAmount(record.credited_usd ?? record.amount)}
+                        </TableCell>
+                        <TableCell>
+                          {record.trade_no ? (
+                            <div className="inline-flex items-center gap-1 max-w-[200px] group">
+                              <span
+                                className="font-mono text-xs text-muted-foreground truncate"
+                                title={record.trade_no}
+                              >
                                 {record.trade_no}
                               </span>
-                              {record.trade_no && (
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-6 w-6 ml-1 flex-shrink-0"
-                                  onClick={async () => {
-                                    try {
-                                      if (navigator.clipboard && window.isSecureContext) {
-                                        await navigator.clipboard.writeText(record.trade_no)
-                                      } else {
-                                        const textArea = document.createElement('textarea')
-                                        textArea.value = record.trade_no
-                                        textArea.style.position = 'fixed'
-                                        textArea.style.left = '-9999px'
-                                        document.body.appendChild(textArea)
-                                        textArea.select()
-                                        document.execCommand('copy')
-                                        document.body.removeChild(textArea)
-                                      }
-                                      showToast('success', '已复制')
-                                    } catch { showToast('error', '复制失败') }
-                                  }}
-                                >
-                                  <Copy className="h-3 w-3" />
-                                </Button>
+                              <button
+                                type="button"
+                                onClick={() => copyTradeNo(record.trade_no)}
+                                className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-opacity shrink-0"
+                                title="复制交易号"
+                              >
+                                <Copy className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">-</span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-col items-start gap-1">
+                            <PaymentMethodChip method={record.payment_method} />
+                            <PaymentProviderLabel provider={record.payment_provider} />
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-col items-start gap-1">
+                            <Badge variant={getStatusVariant(bucket)}>{getStatusLabel(bucket)}</Badge>
+                            <CompletionChip
+                              bucket={bucket}
+                              completionSeconds={record.completion_seconds}
+                              createTime={record.create_time}
+                            />
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          {record.anomaly_reasons && record.anomaly_reasons.length > 0 ? (
+                            <div className="flex flex-wrap gap-1 max-w-[180px]">
+                              {record.anomaly_reasons.slice(0, 2).map((reason) => (
+                                <Badge key={reason} variant="warning" className="font-normal text-[11px]">
+                                  {reason}
+                                </Badge>
+                              ))}
+                              {record.anomaly_reasons.length > 2 && (
+                                <span className="text-[11px] text-muted-foreground tabular-nums">
+                                  +{record.anomaly_reasons.length - 2}
+                                </span>
                               )}
                             </div>
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex flex-col gap-1">
-                              <Badge variant="outline" className="font-normal w-fit">{record.payment_provider || '未知'}</Badge>
-                              <span className="text-xs text-muted-foreground">{record.payment_method || '未知方式'}</span>
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <Badge variant={getStatusVariant(record.status_bucket || record.status)}>
-                              {getStatusLabel(record.status_bucket || record.status)}
-                            </Badge>
-                          </TableCell>
-                          <TableCell>
-                            {record.anomaly_reasons && record.anomaly_reasons.length > 0 ? (
-                              <div className="flex flex-wrap gap-1 max-w-[180px]">
-                                {record.anomaly_reasons.slice(0, 2).map(reason => (
-                                  <Badge key={reason} variant="outline" className="font-normal">{reason}</Badge>
-                                ))}
-                                {record.anomaly_reasons.length > 2 && <span className="text-xs text-muted-foreground">+{record.anomaly_reasons.length - 2}</span>}
-                              </div>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">-</span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">-</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+                          <div className="flex flex-col items-end gap-0.5">
+                            <span>创建 {formatTimestamp(record.create_time)}</span>
+                            {record.complete_time > 0 && (
+                              <span className="text-[11px] text-muted-foreground/80">
+                                完成 {formatTimestamp(record.complete_time)}
+                              </span>
                             )}
-                          </TableCell>
-                          <TableCell className="text-xs text-muted-foreground">
-                            <div className="flex flex-col">
-                              <span>创建: {formatTimestamp(record.create_time)}</span>
-                              {record.complete_time > 0 && <span>完成: {formatTimestamp(record.complete_time)}</span>}
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
 
-              {/* Pagination */}
-              {records.length > 0 && (
-                <div className="px-4 py-4 border-t flex items-center justify-between">
-                  <div className="text-sm text-muted-foreground">
-                    显示 {records.length} 条，共 {total} 条
-                  </div>
-                  <div className="flex gap-2">
-                    <Button variant="outline" size="sm" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page === 1}>
-                      上一页
-                    </Button>
-                    <div className="flex items-center px-2 text-sm font-medium">
-                      {page} / {totalPages}
-                    </div>
-                    <Button variant="outline" size="sm" onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page === totalPages}>
-                      下一页
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+              <PaginationBar
+                page={page}
+                totalPages={totalPages}
+                total={total}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={(nextSize) => {
+                  setPageSize(nextSize)
+                  setPage(1)
+                }}
+                loading={loading}
+              />
+            </>
+          )}
         </TabsContent>
 
-        {/* 分析 tab：首次进入时挂载并 fetch；后续切换由 forceMount 保活避免重 fetch。 */}
-        <TabsContent value="analytics" forceMount className="data-[state=inactive]:hidden mt-6">
+        {/* 分析 tab */}
+        <TabsContent value="analytics" forceMount className="data-[state=inactive]:hidden mt-4">
           <TopUpAnalytics active={activeTab === 'analytics'} />
         </TabsContent>
 
-        <TabsContent value="audit" forceMount className="data-[state=inactive]:hidden mt-6">
-          <TopUpAudit active={activeTab === 'audit'} />
+        {/* 审计 tab */}
+        <TabsContent value="audit" forceMount className="data-[state=inactive]:hidden mt-4">
+          <TopUpAudit active={activeTab === 'audit'} onOpenOrder={openDetail} />
         </TabsContent>
       </Tabs>
+
+      <TopUpDetailSheet
+        open={detail.open}
+        topUpId={detail.id}
+        preview={detail.preview}
+        onOpenChange={(open) => setDetail((d) => ({ ...d, open }))}
+        onFilterUser={(uid) => {
+          setActiveTab('records')
+          setUsernameSearch(String(uid))
+        }}
+        onOpenOrder={openDetail}
+      />
     </div>
   )
 }

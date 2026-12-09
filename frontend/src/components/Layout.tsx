@@ -1,15 +1,42 @@
-import { ReactNode, useCallback, useEffect, useLayoutEffect, useState, useRef } from 'react'
-import { LayoutDashboard, Ticket, DollarSign, BarChart3, Users, LogOut, Activity, Globe, Monitor, UserPlus, Key, RadioTower, Bell, Menu, X, Server, CalendarCheck, Settings, ListChecks } from 'lucide-react'
-import { Button } from './ui/button'
-import { Badge } from './ui/badge'
+import { ReactNode, useEffect, useState } from 'react'
 import {
-  Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
+  LogOut,
+  Menu,
+  X,
+  Settings,
+  Search,
+  Sun,
+  Moon,
+  Monitor,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Maximize2,
+  Minimize2,
+  ChevronRight,
+  LayoutDashboard,
+  Sparkles,
+} from 'lucide-react'
+import { Button } from './ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
 } from './ui/dialog'
 import { cn } from '../lib/utils'
-import { useAuth } from '../contexts/AuthContext'
-import { apiFetch, createAuthHeaders } from '../lib/api'
+import { useTheme, ThemeMode } from '../contexts/ThemeContext'
+import {
+  NAV_GROUPS,
+  NAV_ITEMS,
+  NavGroupId,
+  TabType,
+  getNavGroup,
+  getNavItem,
+} from '../lib/navigation'
+import { CommandPalette } from './CommandPalette'
 
-export type TabType = 'dashboard' | 'risk' | 'abuse-broadcast' | 'ip-analysis' | 'redemptions' | 'topups' | 'analytics' | 'model-status' | 'users' | 'auto-group' | 'tokens' | 'channels' | 'checkins' | 'task-logs'
+export type { TabType }
 
 interface DbStatus {
   connected: boolean
@@ -25,56 +52,51 @@ interface LayoutProps {
   onLogout: () => void
 }
 
-const tabs: { id: TabType; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: 'dashboard', label: '仪表板', icon: LayoutDashboard },
-  { id: 'topups', label: '充值记录', icon: DollarSign },
-  { id: 'risk', label: '风控中心', icon: Activity },
-  { id: 'abuse-broadcast', label: '联合广播', icon: RadioTower },
-  { id: 'ip-analysis', label: 'IP分析', icon: Globe },
-  { id: 'analytics', label: '日志分析', icon: BarChart3 },
-  { id: 'task-logs', label: '任务日志', icon: ListChecks },
-  { id: 'model-status', label: '模型监控', icon: Monitor },
-  { id: 'channels', label: '渠道监控', icon: Server },
-  { id: 'checkins', label: '签到分析', icon: CalendarCheck },
-  { id: 'users', label: '用户管理', icon: Users },
-  { id: 'tokens', label: '令牌管理', icon: Key },
-  { id: 'auto-group', label: '自动分组', icon: UserPlus },
-  { id: 'redemptions', label: '兑换码管理', icon: Ticket },
-]
+const HIDDEN_TABS_KEY = 'newapi_tools_sidebar_hidden_tabs_v2'
 
-// 功能项显隐配置（仪表板不可隐藏，作为兜底页）
-const HIDDEN_TABS_KEY = 'newapi_tools_hidden_tabs'
-
-// 用户从未保存过配置时默认关闭的功能页（用户改过一次后完全以其配置为准）
-const DEFAULT_HIDDEN_TABS: TabType[] = ['abuse-broadcast', 'checkins', 'auto-group']
+const GROUP_DOT_COLORS: Record<NavGroupId, string> = {
+  overview: 'bg-indigo-500',
+  observability: 'bg-sky-500',
+  security: 'bg-rose-500',
+  identity: 'bg-violet-500',
+  billing: 'bg-emerald-500',
+}
 
 function loadHiddenTabs(): Set<TabType> {
-  const raw = localStorage.getItem(HIDDEN_TABS_KEY)
-  if (raw === null) return new Set(DEFAULT_HIDDEN_TABS)
   try {
+    const raw = localStorage.getItem(HIDDEN_TABS_KEY)
+    if (!raw) return new Set()
     const saved = JSON.parse(raw)
-    if (Array.isArray(saved)) return new Set(saved.filter((id) => id !== 'dashboard'))
-  } catch { /* ignore corrupted value */ }
-  return new Set(DEFAULT_HIDDEN_TABS)
+    if (Array.isArray(saved)) {
+      return new Set(saved.filter((id) => id !== 'dashboard'))
+    }
+  } catch {
+    /* ignore */
+  }
+  return new Set()
 }
 
 export function Layout({ children, activeTab, onTabChange, onLogout }: LayoutProps) {
-  const { token } = useAuth()
+  const {
+    theme,
+    setTheme,
+    contentWidth,
+    setContentWidth,
+    sidebarCollapsed,
+    toggleSidebarCollapsed,
+  } = useTheme()
+
   const [dbStatus, setDbStatus] = useState<DbStatus | null>(null)
-  const [unreadBroadcasts, setUnreadBroadcasts] = useState(0)
-  const [indicatorStyle, setIndicatorStyle] = useState({ left: 0, width: 0, opacity: 0 })
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [commandOpen, setCommandOpen] = useState(false)
   const [hiddenTabs, setHiddenTabs] = useState<Set<TabType>>(loadHiddenTabs)
-  const tabsRef = useRef<(HTMLButtonElement | null)[]>([])
-  const navRef = useRef<HTMLElement | null>(null)
-  const activeTabLabel = tabs.find(tab => tab.id === activeTab)?.label ?? ''
 
-  const visibleTabs = tabs.filter(tab => tab.id === 'dashboard' || !hiddenTabs.has(tab.id))
-  const broadcastVisible = !hiddenTabs.has('abuse-broadcast')
+  const currentNav = getNavItem(activeTab)
+  const currentGroup = currentNav ? getNavGroup(currentNav.group) : undefined
 
   const toggleTabHidden = (id: TabType) => {
-    setHiddenTabs(prev => {
+    setHiddenTabs((prev) => {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
       else next.add(id)
@@ -83,18 +105,17 @@ export function Layout({ children, activeTab, onTabChange, onLogout }: LayoutPro
     })
   }
 
-  // 总开关：有隐藏项 → 全部恢复显示；全显示中 → 全部关闭（仅留仪表板）
   const toggleAllTabs = () => {
-    setHiddenTabs(prev => {
-      const next: Set<TabType> = prev.size > 0
-        ? new Set()
-        : new Set(tabs.filter(t => t.id !== 'dashboard').map(t => t.id))
+    setHiddenTabs((prev) => {
+      const next: Set<TabType> =
+        prev.size > 0
+          ? new Set()
+          : new Set(NAV_ITEMS.filter((t) => t.id !== 'dashboard').map((t) => t.id))
       localStorage.setItem(HIDDEN_TABS_KEY, JSON.stringify(Array.from(next)))
       return next
     })
   }
 
-  // 当前页被隐藏时回退到仪表板
   useEffect(() => {
     if (activeTab !== 'dashboard' && hiddenTabs.has(activeTab)) {
       onTabChange('dashboard')
@@ -105,28 +126,14 @@ export function Layout({ children, activeTab, onTabChange, onLogout }: LayoutPro
     if (!mobileNavOpen) return
     const previous = document.body.style.overflow
     document.body.style.overflow = 'hidden'
-    return () => { document.body.style.overflow = previous }
+    return () => {
+      document.body.style.overflow = previous
+    }
   }, [mobileNavOpen])
 
   useEffect(() => {
     setMobileNavOpen(false)
   }, [activeTab])
-
-  const fetchUnreadBroadcasts = useCallback(async () => {
-    if (!token) return
-    try {
-      const apiUrl = import.meta.env.VITE_API_URL || ''
-      const response = await apiFetch(`${apiUrl}/api/abuse-broadcast/unread-count`, {
-        headers: createAuthHeaders(token),
-      })
-      const data = await response.json()
-      if (data.success) {
-        setUnreadBroadcasts(Number(data.data?.unread || 0))
-      }
-    } catch {
-      setUnreadBroadcasts(0)
-    }
-  }, [token])
 
   useEffect(() => {
     const fetchDbStatus = async () => {
@@ -137,9 +144,9 @@ export function Layout({ children, activeTab, onTabChange, onLogout }: LayoutPro
         if (data.success) {
           setDbStatus({
             connected: true,
-            engine: data.engine,
-            host: data.host,
-            database: data.database,
+            engine: data.engine || 'DB',
+            host: data.host || '',
+            database: data.database || '',
           })
         } else {
           setDbStatus({ connected: false, engine: '', host: '', database: '' })
@@ -148,240 +155,432 @@ export function Layout({ children, activeTab, onTabChange, onLogout }: LayoutPro
         setDbStatus({ connected: false, engine: '', host: '', database: '' })
       }
     }
-    fetchDbStatus()
+    void fetchDbStatus()
   }, [])
 
-  useEffect(() => {
-    // 联合广播被隐藏时不轮询未读数
-    if (!broadcastVisible) {
-      setUnreadBroadcasts(0)
-      return
-    }
-    void fetchUnreadBroadcasts()
-    const timer = window.setInterval(() => void fetchUnreadBroadcasts(), 60000)
-    const listener = () => void fetchUnreadBroadcasts()
-    window.addEventListener('abuse-broadcast-unread-changed', listener)
-    return () => {
-      window.clearInterval(timer)
-      window.removeEventListener('abuse-broadcast-unread-changed', listener)
-    }
-  }, [fetchUnreadBroadcasts, broadcastVisible])
+  const renderSidebarGroups = (collapsed: boolean) =>
+    NAV_GROUPS.map((group) => {
+      const items = NAV_ITEMS.filter(
+        (item) => item.group === group.id && (item.id === 'dashboard' || !hiddenTabs.has(item.id))
+      )
+      if (items.length === 0) return null
 
-  // 页签装不下时逐级缩小字号/间距（通过 CSS 变量），尽量避免横向滚动条；
-  // 调整完再按最终布局重算滑动指示条位置。
-  useLayoutEffect(() => {
-    const nav = navRef.current
-    const fit = () => {
-      if (nav) {
-        const steps: [string, string, string][] = [
-          ['0.875rem', '0.75rem', '0.375rem'], // 默认 text-sm / px-3 / gap-1.5
-          ['0.8125rem', '0.55rem', '0.3rem'],
-          ['0.75rem', '0.45rem', '0.25rem'],
-          ['0.6875rem', '0.35rem', '0.2rem'],
-        ]
-        for (const [fs, px, gap] of steps) {
-          nav.style.setProperty('--tab-fs', fs)
-          nav.style.setProperty('--tab-px', px)
-          nav.style.setProperty('--tab-gap', gap)
-          if (nav.scrollWidth <= nav.clientWidth) break
-        }
-      }
-      const activeTabIndex = visibleTabs.findIndex(tab => tab.id === activeTab)
-      const activeTabElement = tabsRef.current[activeTabIndex]
-      if (activeTabElement) {
-        setIndicatorStyle({
-          left: activeTabElement.offsetLeft,
-          width: activeTabElement.offsetWidth,
-          opacity: 1
-        })
-      }
-    }
-    fit()
-    window.addEventListener('resize', fit)
-    return () => window.removeEventListener('resize', fit)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, hiddenTabs])
+      return (
+        <div key={group.id} className="mb-4 last:mb-0">
+          {!collapsed ? (
+            <div className="px-2.5 mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-muted-foreground/85 select-none">
+              <span className={cn('h-1.5 w-1.5 rounded-full opacity-80', GROUP_DOT_COLORS[group.id])} />
+              <span>{group.label}</span>
+            </div>
+          ) : (
+            <div className="mx-auto my-2.5 h-px w-6 bg-border/80" />
+          )}
+
+          <div className="space-y-0.5">
+            {items.map(({ id, label, icon: Icon }) => {
+              const isActive = activeTab === id
+
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onTabChange(id)}
+                  title={collapsed ? label : undefined}
+                  className={cn(
+                    'group relative w-full flex items-center rounded-xl text-[13px] transition-all duration-150 select-none outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    collapsed ? 'justify-center h-9 px-0' : 'gap-2.5 h-9 px-2.5',
+                    isActive
+                      ? 'bg-gradient-to-r from-primary/15 via-primary/[0.08] to-violet-500/[0.04] dark:from-primary/25 dark:via-primary/15 dark:to-transparent text-primary dark:text-indigo-200 font-semibold border border-primary/20 shadow-[0_1px_3px_rgba(79,70,229,0.08)]'
+                      : 'text-muted-foreground font-medium border border-transparent hover:bg-card/80 dark:hover:bg-white/[0.04] hover:text-foreground'
+                  )}
+                >
+                  {isActive && !collapsed && (
+                    <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-gradient-to-b from-indigo-500 to-violet-500 shadow-[0_0_8px_rgba(99,102,241,0.65)]" />
+                  )}
+                  <Icon
+                    className={cn(
+                      'h-4 w-4 shrink-0 transition-transform duration-150 group-hover:scale-105',
+                      isActive
+                        ? 'text-primary dark:text-indigo-300'
+                        : 'text-muted-foreground group-hover:text-foreground'
+                    )}
+                  />
+                  {!collapsed && <span className="truncate flex-1 text-left">{label}</span>}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )
+    })
+
+  const themeOptions: { value: ThemeMode; icon: typeof Sun; label: string }[] = [
+    { value: 'light', icon: Sun, label: '浅色' },
+    { value: 'dark', icon: Moon, label: '深色' },
+    { value: 'system', icon: Monitor, label: '跟随系统' },
+  ]
 
   return (
-    <div className="min-h-screen bg-background flex flex-col">
-      {/* Sticky Header Wrapper */}
-      <div className="sticky top-0 z-50 w-full border-b border-border/40 bg-background/60 backdrop-blur-xl supports-[backdrop-filter]:bg-background/40 shadow-sm dark:shadow-none transition-colors duration-300">
-        <header className="w-full">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="flex justify-between items-center py-3">
-              <div className="flex items-center gap-3 min-w-0">
+    <div className="min-h-screen app-shell-bg text-foreground flex">
+      {/* ── Architectural Outer Sidebar ── */}
+      <aside
+        className={cn(
+          'hidden md:flex flex-col shrink-0 sticky top-0 h-screen transition-[width] duration-200 ease-out z-30',
+          sidebarCollapsed ? 'w-[68px]' : 'w-[238px]'
+        )}
+      >
+        {/* Brand Header */}
+        <div
+          className={cn(
+            'h-16 flex items-center shrink-0',
+            sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-4'
+          )}
+        >
+          <button
+            type="button"
+            onClick={() => onTabChange('dashboard')}
+            className="flex items-center gap-2.5 min-w-0 text-left focus:outline-none group"
+            title="NewAPI-Tool"
+          >
+            <div className="relative flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 via-primary to-violet-600 p-1.5 shadow-[0_3px_12px_-2px_rgba(79,70,229,0.45),inset_0_1px_0_rgba(255,255,255,0.35)] shrink-0 transition-transform duration-200 group-hover:scale-105">
+              <img src="/tool.svg" alt="NewAPI-Tool" className="h-4 w-4 brightness-0 invert" />
+            </div>
+            {!sidebarCollapsed && (
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-sm font-bold tracking-tight text-foreground truncate leading-none">
+                    NewAPI-Tool
+                  </span>
+                  <span className="inline-flex items-center rounded-md bg-primary/15 border border-primary/20 px-1 py-0.5 text-[9px] font-bold text-primary dark:text-indigo-300 leading-none">
+                    PRO
+                  </span>
+                </div>
+                <div className="text-[11px] text-muted-foreground mt-1 truncate">
+                  智能运营与风控中台
+                </div>
+              </div>
+            )}
+          </button>
+
+          {!sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={toggleSidebarCollapsed}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
+              title="折叠侧边栏"
+            >
+              <PanelLeftClose className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Sidebar Quick Cmd+K Pill when expanded */}
+        {!sidebarCollapsed && (
+          <div className="px-3 pb-2">
+            <button
+              type="button"
+              onClick={() => setCommandOpen(true)}
+              className="w-full flex items-center justify-between h-9 py-1.5 px-2.5 rounded-xl border border-border/80 bg-card/85 hover:bg-card hover:border-primary/35 text-xs text-muted-foreground hover:text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all"
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                <Search className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+                <span className="truncate">全局速查...</span>
+              </span>
+              <kbd className="inline-flex h-5 items-center rounded-md border border-border bg-muted/80 px-1.5 font-mono text-[10px] text-muted-foreground">
+                ⌘K
+              </kbd>
+            </button>
+          </div>
+        )}
+
+        {/* Navigation Groups */}
+        <nav
+          aria-label="主导航"
+          className={cn(
+            'flex-1 overflow-y-auto custom-scrollbar py-2',
+            sidebarCollapsed ? 'px-2.5' : 'px-3'
+          )}
+        >
+          {renderSidebarGroups(sidebarCollapsed)}
+        </nav>
+
+        {/* Sidebar Footer: Live DB Card + Expand Button */}
+        <div className="p-3 space-y-2 shrink-0">
+          {sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={toggleSidebarCollapsed}
+              className="w-full flex h-8 items-center justify-center rounded-xl text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
+              title="展开侧边栏"
+            >
+              <PanelLeftOpen className="h-4 w-4" />
+            </button>
+          )}
+
+          {dbStatus && (
+            <div
+              className={cn(
+                'flex items-center rounded-xl border border-border/80 bg-card/80 backdrop-blur-sm shadow-[0_1px_2px_rgba(15,23,42,0.03)] text-xs',
+                sidebarCollapsed ? 'justify-center h-9 px-0' : 'justify-between px-3 py-2'
+              )}
+              title={
+                dbStatus.connected
+                  ? `数据库已连接 (${dbStatus.engine.toUpperCase()})`
+                  : '数据库离线'
+              }
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="relative flex h-2 w-2 shrink-0">
+                  {dbStatus.connected && (
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                  )}
+                  <span
+                    className={cn(
+                      'relative inline-flex rounded-full h-2 w-2',
+                      dbStatus.connected ? 'bg-emerald-500' : 'bg-rose-500'
+                    )}
+                  />
+                </span>
+                {!sidebarCollapsed && (
+                  <span className="font-mono text-[11px] font-semibold text-foreground/85 truncate">
+                    {dbStatus.connected ? dbStatus.engine.toUpperCase() : 'DB OFFLINE'}
+                  </span>
+                )}
+              </div>
+              {!sidebarCollapsed && dbStatus.connected && (
+                <span className="rounded-full bg-emerald-500/15 border border-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-600 dark:text-emerald-300 font-medium">
+                  实时直连
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* ── Inset Rounded Elevated Main Workspace Canvas ── */}
+      <div className="flex-1 flex flex-col min-w-0 md:py-2.5 md:pr-2.5">
+        <div className="flex-1 flex flex-col min-w-0 bg-background canvas-aurora md:rounded-2xl md:border md:border-border/90 md:shadow-[0_2px_20px_-4px_rgba(15,23,42,0.06)] dark:md:shadow-[0_16px_40px_-10px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.06)] overflow-x-clip">
+          {/* Frosted Sticky Top Bar inside Canvas */}
+          <header className="sticky top-0 z-20 h-14 border-b border-border/75 bg-background/75 backdrop-blur-xl md:rounded-t-2xl">
+            <div
+              className={cn(
+                'h-full mx-auto px-4 sm:px-6 flex items-center justify-between gap-3',
+                contentWidth === 'contained' ? 'max-w-[1600px]' : 'max-w-none'
+              )}
+            >
+              {/* Left: Mobile Trigger + Styled Breadcrumb */}
+              <div className="flex items-center gap-2.5 min-w-0">
                 <Button
                   variant="ghost"
                   size="sm"
                   onClick={() => setMobileNavOpen(true)}
-                  className="md:hidden -ml-2 h-9 w-9 px-0"
-                  aria-label="打开导航"
+                  className="md:hidden -ml-1.5 h-8 w-8 px-0"
+                  aria-label="打开菜单"
                 >
-                  <Menu className="h-5 w-5" />
+                  <Menu className="h-4 w-4" />
                 </Button>
-                <div className="flex items-center gap-2 min-w-0">
-                  <img src="/tool.svg" alt="NewAPI-Tool" className="h-8 w-8 shrink-0" />
-                  <h1 className="text-lg sm:text-xl font-bold tracking-tight bg-clip-text text-transparent bg-gradient-to-r from-foreground to-foreground/70 truncate">
-                    <span className="md:hidden">{activeTabLabel || 'NewAPI-Tool'}</span>
-                    <span className="hidden md:inline">NewAPI-Tool</span>
-                  </h1>
-                </div>
-                {dbStatus && (
-                  <Badge
-                    variant={dbStatus.connected ? 'success' : 'destructive'}
-                    className={cn(
-                      "hidden md:flex items-center gap-1.5 px-2 py-0.5 h-6 transition-all duration-300",
-                      dbStatus.connected ? "shadow-sm shadow-emerald-500/20" : ""
-                    )}
-                  >
-                    <span className={`w-1.5 h-1.5 rounded-full ${dbStatus.connected ? 'bg-white animate-pulse' : 'bg-white/50'}`} />
-                    {dbStatus.connected
-                      ? <span className="text-[10px] font-medium opacity-90">{dbStatus.engine.toUpperCase()}</span>
-                      : '离线'}
-                  </Badge>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5">
-                {broadcastVisible && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      window.history.pushState(null, '', '/abuse-broadcast?view=inbox')
-                      window.dispatchEvent(new CustomEvent('abuse-broadcast-open-inbox'))
-                      onTabChange('abuse-broadcast')
-                    }}
-                    className="relative text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
-                    title="联合广播收件箱"
-                  >
-                    <Bell className="h-4 w-4" />
-                    {unreadBroadcasts > 0 && (
-                      <span className="absolute -right-1 -top-1 min-w-4 h-4 rounded-full bg-red-500 px-1 text-[10px] leading-4 text-white font-bold text-center">
-                        {unreadBroadcasts > 99 ? '99+' : unreadBroadcasts}
+
+                <div className="flex items-center gap-2 text-sm min-w-0">
+                  {currentGroup && (
+                    <>
+                      <span className="hidden sm:inline-flex items-center gap-1.5 rounded-md bg-muted/70 border border-border/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                        <span
+                          className={cn(
+                            'h-1.5 w-1.5 rounded-full',
+                            GROUP_DOT_COLORS[currentGroup.id]
+                          )}
+                        />
+                        {currentGroup.label}
                       </span>
-                    )}
-                  </Button>
-                )}
+                      <ChevronRight className="hidden sm:inline h-3.5 w-3.5 text-muted-foreground/50 shrink-0" />
+                    </>
+                  )}
+                  <span className="font-semibold text-foreground truncate">
+                    {currentNav?.label || '仪表盘'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Right: Command Trigger + Theme / Width / Notifications */}
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCommandOpen(true)}
+                  className="inline-flex items-center justify-between gap-3 h-8 rounded-xl border border-border/85 bg-card/90 px-2.5 sm:px-3 text-xs text-muted-foreground hover:text-foreground hover:border-primary/40 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all w-9 sm:w-56 lg:w-[272px]"
+                  title="快捷搜索与跨模块画像速查 (⌘K / Ctrl+K)"
+                >
+                  <span className="inline-flex items-center gap-2 truncate">
+                    <Sparkles className="h-3.5 w-3.5 text-primary shrink-0" />
+                    <span className="hidden sm:inline truncate">搜菜单 / 用户 / 令牌 / IP...</span>
+                  </span>
+                  <kbd className="hidden sm:inline-flex h-5 items-center rounded-md border border-border bg-muted px-1.5 font-mono text-[10px] text-muted-foreground shrink-0">
+                    ⌘K
+                  </kbd>
+                </button>
+
+                {/* Width Toggle */}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    setContentWidth(contentWidth === 'contained' ? 'full' : 'contained')
+                  }
+                  className="hidden xl:inline-flex h-8 w-8 px-0 text-muted-foreground hover:text-foreground"
+                  title={
+                    contentWidth === 'contained'
+                      ? '当前：标准宽屏 (1600px)，点击铺满全宽'
+                      : '当前：铺满全宽，点击切换标准宽屏 (1600px)'
+                  }
+                >
+                  {contentWidth === 'contained' ? (
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <Minimize2 className="h-3.5 w-3.5" />
+                  )}
+                </Button>
+
+                {/* Theme Segmented Switcher */}
+                <div
+                  className="inline-flex items-center rounded-xl border border-border/85 bg-muted/65 p-0.5 h-8"
+                  role="group"
+                  aria-label="主题模式"
+                >
+                  {themeOptions.map(({ value, icon: Icon, label }) => {
+                    const active = theme === value
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => setTheme(value)}
+                        title={`主题：${label}`}
+                        className={cn(
+                          'inline-flex h-[26px] w-7 py-1 items-center justify-center rounded-lg transition-all',
+                          active
+                            ? 'bg-card text-primary dark:text-indigo-300 shadow-sm'
+                            : 'text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                      </button>
+                    )
+                  })}
+                </div>
+
+                {/* Navigation Visibility Settings */}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSettingsOpen(true)}
+                  className="h-8 w-8 px-0 text-muted-foreground hover:text-foreground"
+                  title="导航模块管理"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                </Button>
+
+                {/* Logout */}
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => setSettingsOpen(true)}
-                  className="text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
-                  title="功能设置"
+                  onClick={onLogout}
+                  className="h-8 px-2.5 text-xs text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400"
+                  title="退出登录"
                 >
-                  <Settings className="h-4 w-4" />
-                </Button>
-                <Button variant="ghost" size="sm" onClick={onLogout} className="text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors">
-                  <LogOut className="h-4 w-4 sm:mr-2" />
+                  <LogOut className="h-3.5 w-3.5 sm:mr-1.5" />
                   <span className="hidden sm:inline">退出</span>
                 </Button>
               </div>
             </div>
-          </div>
-        </header>
+          </header>
 
-        {/* Modern Navigation Tabs (desktop only) */}
-        <div className="hidden md:block w-full border-t border-border/40 bg-gradient-to-b from-transparent to-muted/10">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <nav ref={navRef} className="relative flex items-center w-full overflow-x-auto custom-scrollbar h-12" aria-label="Tabs">
-              {/* Sliding Background Indicator */}
-              <div
-                className="absolute inset-y-2 bg-secondary rounded-md shadow-sm border border-border/50 transition-all duration-300 ease-out"
-                style={{
-                  left: indicatorStyle.left,
-                  width: indicatorStyle.width,
-                  opacity: indicatorStyle.opacity,
-                }}
-              />
-
-              {visibleTabs.map(({ id, label, icon: Icon }, index) => (
-                <button
-                  key={id}
-                  ref={el => { tabsRef.current[index] = el }}
-                  onClick={() => onTabChange(id)}
-                  className={cn(
-                    // flex-1：页签少时均分整行宽度；字号/间距走 CSS 变量，由 fit 逻辑在放不下时逐级缩小
-                    "relative h-8 flex-1 flex items-center justify-center gap-[var(--tab-gap,0.375rem)] px-[var(--tab-px,0.75rem)] text-[length:var(--tab-fs,0.875rem)] font-medium rounded-md whitespace-nowrap transition-colors duration-200 z-10 select-none outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
-                    activeTab === id
-                      ? "text-foreground drop-shadow-sm"
-                      : "text-muted-foreground hover:text-foreground/80"
-                  )}
-                >
-                  <Icon className={cn("h-[1.15em] w-[1.15em] transition-transform duration-300 shrink-0", activeTab === id ? "scale-110 text-primary" : "scale-100")} />
-                  <span>{label}</span>
-                </button>
-              ))}
-            </nav>
-          </div>
+          {/* Main Content Area */}
+          <main
+            className={cn(
+              'flex-1 w-full mx-auto px-4 sm:px-7 py-6 sm:py-7',
+              contentWidth === 'contained' ? 'max-w-[1600px]' : 'max-w-none'
+            )}
+          >
+            {children}
+          </main>
         </div>
       </div>
 
-      {/* Mobile Navigation Drawer */}
+      {/* ── Mobile Slide-in Navigation Drawer ── */}
       {mobileNavOpen && (
-        <div className="fixed inset-0 z-[60] md:hidden" role="dialog" aria-modal="true">
+        <div className="fixed inset-0 z-50 md:hidden" role="dialog" aria-modal="true">
           <div
-            className="absolute inset-0 bg-black/50 backdrop-blur-sm animate-fade-in-up"
+            className="absolute inset-0 bg-black/55 backdrop-blur-[2px]"
             onClick={() => setMobileNavOpen(false)}
           />
-          <aside className="absolute inset-y-0 left-0 w-[78%] max-w-xs bg-background border-r border-border shadow-2xl flex flex-col">
-            <div className="flex items-center justify-between px-4 h-14 border-b border-border/60">
-              <div className="flex items-center gap-2">
-                <img src="/tool.svg" alt="" className="h-6 w-6" />
-                <span className="font-semibold">NewAPI-Tool</span>
+          <aside className="absolute inset-y-0 left-0 w-72 max-w-[82vw] app-shell-bg border-r border-border shadow-2xl flex flex-col">
+            <div className="flex items-center justify-between px-4 h-14 border-b border-border/70">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 p-1.5">
+                  <img src="/tool.svg" alt="" className="h-4 w-4 brightness-0 invert" />
+                </div>
+                <span className="text-sm font-bold">NewAPI-Tool</span>
               </div>
-              <Button variant="ghost" size="sm" className="h-8 w-8 px-0" onClick={() => setMobileNavOpen(false)} aria-label="关闭导航">
-                <X className="h-5 w-5" />
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-8 w-8 px-0"
+                onClick={() => setMobileNavOpen(false)}
+                aria-label="关闭菜单"
+              >
+                <X className="h-4 w-4" />
               </Button>
             </div>
-            <nav className="flex-1 overflow-y-auto py-2">
-              {visibleTabs.map(({ id, label, icon: Icon }) => (
-                <button
-                  key={id}
-                  onClick={() => onTabChange(id)}
-                  className={cn(
-                    "w-full flex items-center gap-3 px-4 py-3 text-sm font-medium transition-colors",
-                    activeTab === id
-                      ? "bg-secondary text-foreground"
-                      : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-                  )}
-                >
-                  <Icon className={cn("h-5 w-5 shrink-0", activeTab === id ? "text-primary" : "")} />
-                  <span className="truncate">{label}</span>
-                </button>
-              ))}
+            <nav className="flex-1 overflow-y-auto custom-scrollbar p-3">
+              {renderSidebarGroups(false)}
             </nav>
             {dbStatus && (
-              <div className="px-4 py-3 border-t border-border/60 text-xs text-muted-foreground">
-                <div className="flex items-center gap-2">
-                  <span className={cn("inline-block h-2 w-2 rounded-full", dbStatus.connected ? "bg-emerald-500" : "bg-red-500")} />
-                  {dbStatus.connected ? `${dbStatus.engine.toUpperCase()} · 已连接` : '数据库离线'}
-                </div>
+              <div className="px-4 py-3 border-t border-border/70 text-xs text-muted-foreground flex items-center gap-2">
+                <span
+                  className={cn(
+                    'inline-block h-2 w-2 rounded-full',
+                    dbStatus.connected ? 'bg-emerald-500' : 'bg-rose-500'
+                  )}
+                />
+                {dbStatus.connected ? `${dbStatus.engine.toUpperCase()} · 已连接` : '数据库离线'}
               </div>
             )}
           </aside>
         </div>
       )}
 
-      {/* 功能设置弹窗 */}
+      {/* ── Global Cmd+K Command Palette ── */}
+      <CommandPalette
+        open={commandOpen}
+        onOpenChange={setCommandOpen}
+        onNavigate={onTabChange}
+        hiddenTabs={hiddenTabs}
+      />
+
+      {/* ── Module Visibility Settings Modal ── */}
       <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Settings className="w-5 h-5" />
-              功能设置
+              <Settings className="w-4 h-4 text-primary" />
+              导航模块管理
             </DialogTitle>
             <DialogDescription>
-              关闭暂时用不到的功能页，导航栏不再显示（配置保存在本浏览器）。
+              按需隐藏不常用的功能模块（配置保存在当前浏览器，默认全部开启）。
             </DialogDescription>
           </DialogHeader>
-          <div className="-mx-2 border-b border-border pb-1 mb-1">
+
+          <div className="border-b border-border pb-2">
             <button
               type="button"
               onClick={toggleAllTabs}
-              className="w-full flex items-center gap-3 px-2 py-2.5 text-sm font-semibold hover:bg-muted/40 transition-colors rounded-md"
+              className="w-full flex items-center gap-3 px-2.5 py-2 text-xs font-semibold hover:bg-accent transition-colors rounded-lg"
             >
-              <LayoutDashboard className={cn('h-4 w-4 shrink-0', hiddenTabs.size === 0 ? 'text-primary' : 'text-muted-foreground/50')} />
-              <span className="flex-1 text-left">显示全部</span>
+              <LayoutDashboard
+                className={cn(
+                  'h-4 w-4 shrink-0',
+                  hiddenTabs.size === 0 ? 'text-primary' : 'text-muted-foreground'
+                )}
+              />
+              <span className="flex-1 text-left">启用全部功能模块</span>
               <span
                 className={cn(
                   'relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors',
@@ -397,44 +596,63 @@ export function Layout({ children, activeTab, onTabChange, onLogout }: LayoutPro
               </span>
             </button>
           </div>
-          <div className="divide-y divide-border/60 -mx-2">
-            {tabs.filter(t => t.id !== 'dashboard').map(({ id, label, icon: Icon }) => {
-              const enabled = !hiddenTabs.has(id)
+
+          <div className="max-h-[52vh] overflow-y-auto custom-scrollbar space-y-3 pr-1">
+            {NAV_GROUPS.filter((g) => g.id !== 'overview').map((group) => {
+              const groupItems = NAV_ITEMS.filter((t) => t.group === group.id)
               return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => toggleTabHidden(id)}
-                  className="w-full flex items-center gap-3 px-2 py-2.5 text-sm hover:bg-muted/40 transition-colors rounded-md"
-                >
-                  <Icon className={cn('h-4 w-4 shrink-0', enabled ? 'text-primary' : 'text-muted-foreground/50')} />
-                  <span className={cn('flex-1 text-left', !enabled && 'text-muted-foreground line-through')}>{label}</span>
-                  {/* 开关 */}
-                  <span
-                    className={cn(
-                      'relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors',
-                      enabled ? 'bg-primary' : 'bg-muted-foreground/30'
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all',
-                        enabled ? 'left-[18px]' : 'left-0.5'
-                      )}
-                    />
-                  </span>
-                </button>
+                <div key={group.id}>
+                  <div className="px-2 pb-1 text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
+                    <span className={cn('h-1.5 w-1.5 rounded-full', GROUP_DOT_COLORS[group.id])} />
+                    {group.label}
+                  </div>
+                  <div className="divide-y divide-border/60 rounded-xl border border-border overflow-hidden">
+                    {groupItems.map(({ id, label, icon: Icon }) => {
+                      const enabled = !hiddenTabs.has(id)
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => toggleTabHidden(id)}
+                          className="w-full flex items-center gap-3 px-3 py-2 text-xs bg-card hover:bg-accent/50 transition-colors"
+                        >
+                          <Icon
+                            className={cn(
+                              'h-3.5 w-3.5 shrink-0',
+                              enabled ? 'text-primary' : 'text-muted-foreground/50'
+                            )}
+                          />
+                          <span
+                            className={cn(
+                              'flex-1 text-left font-medium',
+                              !enabled && 'text-muted-foreground line-through'
+                            )}
+                          >
+                            {label}
+                          </span>
+                          <span
+                            className={cn(
+                              'relative inline-flex h-4 w-7 shrink-0 rounded-full transition-colors',
+                              enabled ? 'bg-primary' : 'bg-muted-foreground/30'
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                'absolute top-0.5 h-3 w-3 rounded-full bg-white shadow transition-all',
+                                enabled ? 'left-[14px]' : 'left-0.5'
+                              )}
+                            />
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
               )
             })}
           </div>
-          <p className="text-xs text-muted-foreground">仪表板为默认页，不可关闭。</p>
         </DialogContent>
       </Dialog>
-
-      {/* Main Content with Fade In */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 animate-fade-in-up">
-        {children}
-      </main>
     </div>
   )
 }

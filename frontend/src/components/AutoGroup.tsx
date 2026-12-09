@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useAuth } from '../contexts/AuthContext'
+import { useInspector } from '../contexts/InspectorContext'
 import { useToast } from './Toast'
 import {
   Users,
@@ -7,8 +8,6 @@ import {
   Settings,
   Clock,
   Loader2,
-  ChevronLeft,
-  ChevronRight,
   RefreshCw,
   Play,
   RotateCcw,
@@ -17,8 +16,9 @@ import {
   Send,
   Key,
   Shield,
+  ArrowRight,
 } from 'lucide-react'
-import { Card, CardContent, CardHeader, CardTitle } from './ui/card'
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
 import { Badge } from './ui/badge'
@@ -31,10 +31,12 @@ import {
   TableRow,
 } from './ui/table'
 import { Select } from './ui/select'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs'
 import { StatCard } from './StatCard'
+import { PageHeader, FilterToolbar, EmptyState, PaginationBar } from './ui/page-shell'
+import { Skeleton, TableSkeleton } from './ui/skeleton'
 import { cn } from '../lib/utils'
 
-// Types
 interface GroupInfo {
   group_name: string
   user_count: number
@@ -83,7 +85,6 @@ interface Stats {
   auto_scan_enabled: boolean
 }
 
-// Source labels
 const SOURCE_LABELS: Record<string, { label: string; icon: typeof Github }> = {
   github: { label: 'GitHub', icon: Github },
   wechat: { label: '微信', icon: MessageCircle },
@@ -106,41 +107,33 @@ function formatTime(ts: number) {
 
 export function AutoGroup() {
   const { token } = useAuth()
+  const { inspectUser } = useInspector()
   const { showToast } = useToast()
 
-  // Tab state
   const [activeTab, setActiveTab] = useState<'config' | 'preview' | 'logs'>('config')
 
-  // Config state
   const [config, setConfig] = useState<Config | null>(null)
   const [configLoading, setConfigLoading] = useState(true)
   const [saving, setSaving] = useState(false)
 
-  // Groups state
   const [groups, setGroups] = useState<GroupInfo[]>([])
-
-  // Stats state
   const [stats, setStats] = useState<Stats | null>(null)
 
-  // Preview state
   const [previewUsers, setPreviewUsers] = useState<UserInfo[]>([])
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewPage, setPreviewPage] = useState(1)
   const [previewTotal, setPreviewTotal] = useState(0)
   const [previewTotalPages, setPreviewTotalPages] = useState(0)
 
-  // Logs state
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [logsLoading, setLogsLoading] = useState(false)
   const [logsPage, setLogsPage] = useState(1)
   const [logsTotal, setLogsTotal] = useState(0)
   const [logsTotalPages, setLogsTotalPages] = useState(0)
 
-  // Scan state
   const [scanning, setScanning] = useState(false)
   const [reverting, setReverting] = useState<number | null>(null)
 
-  // Local input state (for delayed save on Enter/blur)
   const [localScanInterval, setLocalScanInterval] = useState<string>('')
   const [localWhitelist, setLocalWhitelist] = useState<string>('')
 
@@ -153,7 +146,6 @@ export function AutoGroup() {
     [token]
   )
 
-  // Fetch config
   const fetchConfig = useCallback(async () => {
     setConfigLoading(true)
     try {
@@ -171,7 +163,6 @@ export function AutoGroup() {
     }
   }, [apiUrl, getAuthHeaders])
 
-  // Fetch groups
   const fetchGroups = useCallback(async () => {
     try {
       const response = await fetch(`${apiUrl}/api/auto-group/groups`, {
@@ -186,7 +177,6 @@ export function AutoGroup() {
     }
   }, [apiUrl, getAuthHeaders])
 
-  // Fetch stats
   const fetchStats = useCallback(async () => {
     try {
       const response = await fetch(`${apiUrl}/api/auto-group/stats`, {
@@ -201,7 +191,6 @@ export function AutoGroup() {
     }
   }, [apiUrl, getAuthHeaders])
 
-  // Fetch preview users
   const fetchPreviewUsers = useCallback(async () => {
     setPreviewLoading(true)
     try {
@@ -225,7 +214,6 @@ export function AutoGroup() {
     }
   }, [apiUrl, getAuthHeaders, previewPage])
 
-  // Fetch logs
   const fetchLogs = useCallback(async () => {
     setLogsLoading(true)
     try {
@@ -249,7 +237,6 @@ export function AutoGroup() {
     }
   }, [apiUrl, getAuthHeaders, logsPage])
 
-  // Save config
   const saveConfig = async (updates: Partial<Config>) => {
     setSaving(true)
     try {
@@ -261,18 +248,18 @@ export function AutoGroup() {
       const data = await response.json()
       if (data.success) {
         setConfig(data.data)
+        fetchStats()
         showToast('success', '配置已保存')
       } else {
         showToast('error', data.message || '保存失败')
       }
-    } catch (error) {
+    } catch {
       showToast('error', '网络错误')
     } finally {
       setSaving(false)
     }
   }
 
-  // Run scan
   const runScan = async (dryRun: boolean) => {
     setScanning(true)
     try {
@@ -282,11 +269,11 @@ export function AutoGroup() {
       })
       const data = await response.json()
       if (data.success) {
-        const stats = data.data.stats
+        const s = data.data.stats
         if (dryRun) {
-          showToast('success', `试运行完成: ${stats.total} 个用户, ${stats.assigned} 个将被分配`)
+          showToast('success', `试运行完成: ${s.total} 个用户, ${s.assigned} 个将被分配`)
         } else {
-          showToast('success', `扫描完成: ${stats.assigned} 个用户已分配`)
+          showToast('success', `扫描完成: ${s.assigned} 个用户已分配`)
         }
         fetchStats()
         fetchPreviewUsers()
@@ -294,14 +281,13 @@ export function AutoGroup() {
       } else {
         showToast('error', data.data?.message || '扫描失败')
       }
-    } catch (error) {
+    } catch {
       showToast('error', '网络错误')
     } finally {
       setScanning(false)
     }
   }
 
-  // Revert user
   const revertUser = async (logId: number) => {
     setReverting(logId)
     try {
@@ -318,21 +304,19 @@ export function AutoGroup() {
       } else {
         showToast('error', data.message || '恢复失败')
       }
-    } catch (error) {
+    } catch {
       showToast('error', '网络错误')
     } finally {
       setReverting(null)
     }
   }
 
-  // Initial load
   useEffect(() => {
     fetchConfig()
     fetchGroups()
     fetchStats()
   }, [fetchConfig, fetchGroups, fetchStats])
 
-  // Sync config to local input state
   useEffect(() => {
     if (config) {
       setLocalScanInterval(String(config.scan_interval_minutes || 60))
@@ -340,501 +324,584 @@ export function AutoGroup() {
     }
   }, [config])
 
-  // Load tab data
   useEffect(() => {
     if (activeTab === 'preview') fetchPreviewUsers()
     if (activeTab === 'logs') fetchLogs()
   }, [activeTab, fetchPreviewUsers, fetchLogs])
 
+  const handleRefreshAll = () => {
+    fetchConfig()
+    fetchGroups()
+    fetchStats()
+    if (activeTab === 'preview') fetchPreviewUsers()
+    if (activeTab === 'logs') fetchLogs()
+  }
+
   const renderSourceBadge = (source: string) => {
-    const info = SOURCE_LABELS[source] || { label: source, icon: Users }
+    const info = SOURCE_LABELS[source] || { label: source || '未知', icon: Users }
     const Icon = info.icon
     return (
-      <Badge variant="outline" className="gap-1">
-        <Icon className="h-3 w-3" />
+      <Badge variant="outline" className="gap-1 text-[11px] font-normal">
+        <Icon className="h-3 w-3 text-muted-foreground" />
         {info.label}
       </Badge>
     )
   }
 
+  const targetGroupOptions = groups.filter((g) => g.group_name !== 'default')
+
   return (
-    <div className="space-y-6 animate-in fade-in duration-500">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h2 className="text-3xl font-bold tracking-tight">自动分组</h2>
-          <p className="text-muted-foreground mt-1">
-            将 default 组的新用户自动分配到目标用户组
-          </p>
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            fetchConfig()
-            fetchGroups()
-            fetchStats()
-          }}
-          disabled={configLoading}
-        >
-          <RefreshCw className={cn('h-4 w-4 mr-2', configLoading && 'animate-spin')} />
-          刷新
-        </Button>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="自动分组"
+        description="基于注册来源或全局默认规则，自动将 default 组新用户编排迁移至指定目标分组"
+        badge={
+          stats ? (
+            <Badge
+              variant={stats.enabled ? 'success' : 'secondary'}
+              className="text-[11px] font-normal"
+            >
+              {stats.enabled ? '调度已开启' : '未启用'}
+            </Badge>
+          ) : undefined
+        }
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleRefreshAll}
+            disabled={configLoading}
+            className="h-8 gap-1.5 text-xs"
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', configLoading && 'animate-spin')} />
+            刷新
+          </Button>
+        }
+      />
 
       {/* Stats Cards */}
-      <div className="grid gap-4 md:grid-cols-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <StatCard
           title="待分配用户"
           value={stats?.pending_count ?? 0}
+          subValue="当前处于 default 组"
           icon={Users}
-          color="blue"
         />
         <StatCard
           title="累计已分配"
           value={stats?.total_assigned ?? 0}
+          subValue="历史自动迁移人次"
           icon={UserPlus}
-          color="green"
+          color="emerald"
         />
         <StatCard
           title="上次扫描"
           value={stats?.last_scan_time ? formatTime(stats.last_scan_time) : '-'}
+          subValue={
+            stats?.auto_scan_enabled && stats?.next_scan_time
+              ? `下次 ${formatTime(stats.next_scan_time)}`
+              : '手动触发或未开启定时'
+          }
           icon={Clock}
-          color="purple"
         />
         <StatCard
           title="功能状态"
           value={stats?.enabled ? '已启用' : '未启用'}
+          subValue={stats?.auto_scan_enabled ? '后台定时扫描运行中' : '仅手动执行扫描'}
           icon={Settings}
-          color={stats?.enabled ? 'green' : 'gray'}
-          className={stats?.enabled ? 'border-green-500/20' : ''}
+          color={stats?.enabled ? 'emerald' : 'gray'}
         />
       </div>
 
-      {/* Tabs */}
-      <div className="flex gap-2 border-b">
-        {[
-          { id: 'config', label: '配置设置', icon: Settings },
-          { id: 'preview', label: '待分配预览', icon: Users },
-          { id: 'logs', label: '分配日志', icon: Clock },
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id as typeof activeTab)}
-            className={cn(
-              'flex items-center gap-2 px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors',
-              activeTab === tab.id
-                ? 'border-primary text-primary'
-                : 'border-transparent text-muted-foreground hover:text-foreground'
-            )}
-          >
-            <tab.icon className="h-4 w-4" />
-            {tab.label}
-          </button>
-        ))}
-      </div>
+      {/* Standardized Tabs */}
+      <Tabs
+        value={activeTab}
+        onValueChange={(v) => setActiveTab(v as 'config' | 'preview' | 'logs')}
+        className="w-full"
+      >
+        <TabsList className="w-fit">
+          <TabsTrigger value="config" className="gap-1.5">
+            <Settings className="h-3.5 w-3.5" />
+            配置设置
+          </TabsTrigger>
+          <TabsTrigger value="preview" className="gap-1.5">
+            <Users className="h-3.5 w-3.5" />
+            待分配预览
+          </TabsTrigger>
+          <TabsTrigger value="logs" className="gap-1.5">
+            <Clock className="h-3.5 w-3.5" />
+            分配日志
+          </TabsTrigger>
+        </TabsList>
 
-      {/* Config Tab */}
-      {activeTab === 'config' && (
-        <Card>
-          <CardHeader>
-            <CardTitle>配置设置</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-6">
-            {configLoading ? (
-              <div className="flex justify-center py-8">
-                <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-              </div>
-            ) : config ? (
-              <>
-                {/* Enable/Disable */}
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h4 className="font-medium">启用自动分组</h4>
-                    <p className="text-sm text-muted-foreground">
-                      启用后将根据配置自动分配新用户
-                    </p>
-                  </div>
-                  <Button
-                    variant={config.enabled ? 'default' : 'outline'}
-                    onClick={() => saveConfig({ enabled: !config.enabled })}
-                    disabled={saving}
-                  >
-                    {config.enabled ? '已启用' : '未启用'}
-                  </Button>
+        {/* Config Tab */}
+        <TabsContent value="config" className="mt-5">
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-sm font-semibold">分组编排策略</CardTitle>
+              <CardDescription>
+                配置新注册用户的目标组映射、定时扫描周期以及免迁移用户白名单
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="pt-0">
+              {configLoading && !config ? (
+                <div className="space-y-4 py-2">
+                  <Skeleton className="h-14 w-full" />
+                  <Skeleton className="h-20 w-full" />
+                  <Skeleton className="h-14 w-full" />
                 </div>
-
-                {/* Mode Selection */}
-                <div className="space-y-2">
-                  <h4 className="font-medium">分组模式</h4>
-                  <Select
-                    value={config.mode}
-                    onChange={(e) => saveConfig({ mode: e.target.value })}
-                    disabled={saving}
-                  >
-                    <option value="simple">简单模式 - 所有用户分配到同一分组</option>
-                    <option value="by_source">按来源分组 - 根据注册来源分配到不同分组</option>
-                  </Select>
-                </div>
-
-                {/* Simple Mode: Target Group */}
-                {config.mode === 'simple' && (
-                  <div className="space-y-2">
-                    <h4 className="font-medium">目标分组</h4>
-                    <Select
-                      value={config.target_group}
-                      onChange={(e) => saveConfig({ target_group: e.target.value })}
-                      disabled={saving}
-                    >
-                      <option value="">-- 请选择目标分组 --</option>
-                      {groups
-                        .filter((g) => g.group_name !== 'default')
-                        .map((g) => (
-                          <option key={g.group_name} value={g.group_name}>
-                            {g.group_name}
-                          </option>
-                        ))}
-                    </Select>
-                    <p className="text-sm text-muted-foreground">
-                      所有 default 组的新用户将被分配到此分组
-                    </p>
-                  </div>
-                )}
-
-                {/* By Source Mode: Source Rules */}
-                {config.mode === 'by_source' && (
-                  <div className="space-y-4">
-                    <h4 className="font-medium">按来源分组规则</h4>
-                    <p className="text-sm text-muted-foreground">
-                      为每种注册来源配置目标分组，留空表示不处理该来源的用户
-                    </p>
-                    <div className="grid gap-3">
-                      {Object.entries(SOURCE_LABELS).map(([source, info]) => (
-                        <div key={source} className="flex items-center gap-4">
-                          <div className="w-32 flex items-center gap-2">
-                            <info.icon className="h-4 w-4" />
-                            <span className="text-sm">{info.label}</span>
-                          </div>
-                          <Select
-                            value={config.source_rules[source] || ''}
-                            onChange={(e) =>
-                              saveConfig({
-                                source_rules: {
-                                  ...config.source_rules,
-                                  [source]: e.target.value,
-                                },
-                              })
-                            }
-                            disabled={saving}
-                            className="flex-1"
-                          >
-                            <option value="">-- 不处理 --</option>
-                            {groups
-                              .filter((g) => g.group_name !== 'default')
-                              .map((g) => (
-                                <option key={g.group_name} value={g.group_name}>
-                                  {g.group_name}
-                                </option>
-                              ))}
-                          </Select>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Auto Scan */}
-                <div className="space-y-4 pt-4 border-t">
-                  <div className="flex items-center justify-between">
+              ) : config ? (
+                <div className="divide-y divide-border">
+                  {/* Enable/Disable */}
+                  <div className="py-4 first:pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                      <h4 className="font-medium">自动扫描</h4>
-                      <p className="text-sm text-muted-foreground">
-                        启用后将定时自动执行分组分配
+                      <div className="text-sm font-medium text-foreground flex items-center gap-2">
+                        启用自动分组
+                        <Badge
+                          variant={config.enabled ? 'success' : 'secondary'}
+                          className="text-[10px] px-1.5 py-0"
+                        >
+                          {config.enabled ? '已启用' : '未启用'}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        开启后允许手动或定时将 <code className="font-mono">default</code>{' '}
+                        组账户迁移至目标组
                       </p>
                     </div>
                     <Button
-                      variant={config.auto_scan_enabled ? 'default' : 'outline'}
-                      onClick={() => saveConfig({ auto_scan_enabled: !config.auto_scan_enabled })}
+                      size="sm"
+                      variant={config.enabled ? 'outline' : 'default'}
+                      onClick={() => saveConfig({ enabled: !config.enabled })}
                       disabled={saving}
+                      className="h-8 text-xs shrink-0"
                     >
-                      {config.auto_scan_enabled ? '已启用' : '未启用'}
+                      {config.enabled ? '停用功能' : '立即启用'}
                     </Button>
                   </div>
 
-                  {config.auto_scan_enabled && (
-                    <div className="space-y-2">
-                      <h4 className="font-medium">扫描间隔（分钟）</h4>
-                      <Input
-                        type="number"
-                        min={1}
-                        max={1440}
-                        value={localScanInterval}
-                        onChange={(e) => setLocalScanInterval(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            saveConfig({ scan_interval_minutes: parseInt(localScanInterval) || 60 })
-                          }
-                        }}
-                        onBlur={() => {
-                          saveConfig({ scan_interval_minutes: parseInt(localScanInterval) || 60 })
-                        }}
+                  {/* Mode Selection & Rules */}
+                  <div className="py-4 space-y-4">
+                    <div className="space-y-1.5 max-w-md">
+                      <label className="text-sm font-medium text-foreground">分组模式</label>
+                      <Select
+                        value={config.mode}
+                        onChange={(e) => saveConfig({ mode: e.target.value })}
                         disabled={saving}
-                        className="w-32"
-                      />
+                        className="h-9 text-xs"
+                      >
+                        <option value="simple">简单模式 — 所有新用户统一分配到同一分组</option>
+                        <option value="by_source">按来源分组 — 根据注册渠道分配到不同分组</option>
+                      </Select>
                     </div>
-                  )}
-                </div>
 
-                {/* Whitelist */}
-                <div className="space-y-2 pt-4 border-t">
-                  <h4 className="font-medium">白名单用户ID</h4>
-                  <p className="text-sm text-muted-foreground">
-                    白名单中的用户不会被自动分组，多个ID用逗号分隔
-                  </p>
-                  <Input
-                    value={localWhitelist}
-                    onChange={(e) => setLocalWhitelist(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
+                    {config.mode === 'simple' && (
+                      <div className="space-y-1.5 max-w-md">
+                        <label className="text-sm font-medium text-foreground">目标分组</label>
+                        <Select
+                          value={config.target_group}
+                          onChange={(e) => saveConfig({ target_group: e.target.value })}
+                          disabled={saving}
+                          className="h-9 text-xs"
+                        >
+                          <option value="">-- 请选择目标分组 --</option>
+                          {targetGroupOptions.map((g) => (
+                            <option key={g.group_name} value={g.group_name}>
+                              {g.group_name}
+                            </option>
+                          ))}
+                        </Select>
+                        <p className="text-xs text-muted-foreground">
+                          所有处于 <code className="font-mono">default</code> 组的新用户将被迁移至此分组
+                        </p>
+                      </div>
+                    )}
+
+                    {config.mode === 'by_source' && (
+                      <div className="space-y-2.5">
+                        <div>
+                          <div className="text-sm font-medium text-foreground">按注册来源映射规则</div>
+                          <p className="text-xs text-muted-foreground mt-0.5">
+                            为各认证渠道指定目标分组；选择「不处理」则保留在 default 组
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-border bg-muted/20 divide-y divide-border max-w-xl">
+                          {Object.entries(SOURCE_LABELS).map(([source, info]) => (
+                            <div
+                              key={source}
+                              className="flex items-center justify-between gap-4 px-3.5 py-2.5"
+                            >
+                              <div className="flex items-center gap-2 text-xs font-medium text-foreground w-32 shrink-0">
+                                <info.icon className="h-3.5 w-3.5 text-muted-foreground" />
+                                <span>{info.label}</span>
+                              </div>
+                              <Select
+                                value={config.source_rules[source] || ''}
+                                onChange={(e) =>
+                                  saveConfig({
+                                    source_rules: {
+                                      ...config.source_rules,
+                                      [source]: e.target.value,
+                                    },
+                                  })
+                                }
+                                disabled={saving}
+                                className="h-8 text-xs flex-1"
+                              >
+                                <option value="">-- 不处理 --</option>
+                                {targetGroupOptions.map((g) => (
+                                  <option key={g.group_name} value={g.group_name}>
+                                    {g.group_name}
+                                  </option>
+                                ))}
+                              </Select>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Auto Scan */}
+                  <div className="py-4 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-medium text-foreground flex items-center gap-2">
+                          后台定时扫描
+                          <Badge
+                            variant={config.auto_scan_enabled ? 'success' : 'secondary'}
+                            className="text-[10px] px-1.5 py-0"
+                          >
+                            {config.auto_scan_enabled ? '定时开启' : '未开启'}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          开启后系统按设定的分钟周期自动扫描并执行分组迁移
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant={config.auto_scan_enabled ? 'outline' : 'default'}
+                        onClick={() =>
+                          saveConfig({ auto_scan_enabled: !config.auto_scan_enabled })
+                        }
+                        disabled={saving}
+                        className="h-8 text-xs shrink-0"
+                      >
+                        {config.auto_scan_enabled ? '关闭定时' : '开启定时'}
+                      </Button>
+                    </div>
+
+                    {config.auto_scan_enabled && (
+                      <div className="flex items-center gap-2.5 pt-1">
+                        <label className="text-xs font-medium text-muted-foreground">
+                          扫描间隔（分钟，回车或失焦保存）：
+                        </label>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={1440}
+                          value={localScanInterval}
+                          onChange={(e) => setLocalScanInterval(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              saveConfig({
+                                scan_interval_minutes: parseInt(localScanInterval, 10) || 60,
+                              })
+                            }
+                          }}
+                          onBlur={() => {
+                            saveConfig({
+                              scan_interval_minutes: parseInt(localScanInterval, 10) || 60,
+                            })
+                          }}
+                          disabled={saving}
+                          className="h-8 w-28 text-xs font-mono tabular-nums"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Whitelist */}
+                  <div className="py-4 last:pb-1 space-y-1.5">
+                    <label className="text-sm font-medium text-foreground">免迁移白名单用户 ID</label>
+                    <p className="text-xs text-muted-foreground">
+                      白名单中的账户将永久保留在原组不被自动迁移，多个 ID 用英文逗号分隔（回车或失焦保存）
+                    </p>
+                    <Input
+                      value={localWhitelist}
+                      onChange={(e) => setLocalWhitelist(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          const ids = localWhitelist
+                            .split(',')
+                            .map((s) => parseInt(s.trim(), 10))
+                            .filter((n) => !isNaN(n))
+                          saveConfig({ whitelist_ids: ids })
+                        }
+                      }}
+                      onBlur={() => {
                         const ids = localWhitelist
                           .split(',')
-                          .map((s) => parseInt(s.trim()))
+                          .map((s) => parseInt(s.trim(), 10))
                           .filter((n) => !isNaN(n))
                         saveConfig({ whitelist_ids: ids })
-                      }
-                    }}
-                    onBlur={() => {
-                      const ids = localWhitelist
-                        .split(',')
-                        .map((s) => parseInt(s.trim()))
-                        .filter((n) => !isNaN(n))
-                      saveConfig({ whitelist_ids: ids })
-                    }}
-                    placeholder="例如: 1, 2, 3"
-                    disabled={saving}
-                  />
+                      }}
+                      placeholder="例如: 1, 2, 3"
+                      disabled={saving}
+                      className="h-8 max-w-md text-xs font-mono tabular-nums"
+                    />
+                  </div>
                 </div>
-              </>
-            ) : (
-              <p className="text-muted-foreground">加载配置失败</p>
-            )}
-          </CardContent>
-        </Card>
-      )}
+              ) : (
+                <EmptyState
+                  icon={Settings}
+                  title="加载配置失败"
+                  description="未能读取自动分组配置，请点击右上角刷新重试"
+                />
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
 
-      {/* Preview Tab */}
-      {activeTab === 'preview' && (
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
-            <CardTitle>待分配用户预览</CardTitle>
-            <div className="flex gap-2">
+        {/* Preview Tab */}
+        <TabsContent value="preview" className="mt-5 space-y-4">
+          <FilterToolbar
+            rightSlot={
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => runScan(true)}
+                  disabled={scanning || !config?.enabled}
+                  className="h-8 text-xs gap-1.5"
+                >
+                  {scanning ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" />
+                  )}
+                  试运行
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => runScan(false)}
+                  disabled={scanning || !config?.enabled}
+                  className="h-8 text-xs gap-1.5"
+                >
+                  {scanning ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" />
+                  )}
+                  执行分配
+                </Button>
+              </div>
+            }
+          >
+            <span className="text-xs font-medium text-foreground">待分配用户预览</span>
+            {config?.enabled && (
+              <Badge variant="secondary" className="text-[11px] font-normal tabular-nums">
+                共 {previewTotal.toLocaleString('zh-CN')} 人
+              </Badge>
+            )}
+          </FilterToolbar>
+
+          {!config?.enabled ? (
+            <EmptyState
+              icon={Settings}
+              title="自动分组尚未启用"
+              description="请先在「配置设置」标签页启用自动分组并设定目标组映射规则"
+              action={
+                <Button variant="outline" size="sm" onClick={() => setActiveTab('config')}>
+                  前往配置设置
+                </Button>
+              }
+            />
+          ) : previewLoading && previewUsers.length === 0 ? (
+            <TableSkeleton rows={6} columns={5} />
+          ) : previewUsers.length === 0 ? (
+            <EmptyState
+              icon={Users}
+              title="没有待分配的用户"
+              description="当前 default 组中没有符合自动迁移规则的新注册用户"
+            />
+          ) : (
+            <>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-20">ID</TableHead>
+                    <TableHead>用户名</TableHead>
+                    <TableHead>当前分组</TableHead>
+                    <TableHead>注册来源</TableHead>
+                    <TableHead>注册时间</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {previewUsers.map((user) => (
+                    <TableRow key={user.id}>
+                      <TableCell className="font-mono text-xs text-muted-foreground tabular-nums">
+                        #{user.id}
+                      </TableCell>
+                      <TableCell>
+                        <button
+                          type="button"
+                          onClick={() => inspectUser(user.id, user.username)}
+                          className="text-sm font-medium text-foreground hover:text-primary hover:underline underline-offset-4"
+                          title="点击查看用户画像"
+                        >
+                          {user.username}
+                        </button>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="outline" className="font-mono text-[11px]">
+                          {user.group || 'default'}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>{renderSourceBadge(user.source)}</TableCell>
+                      <TableCell className="text-xs text-muted-foreground tabular-nums">
+                        {formatTime(user.created_time)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+
+              <PaginationBar
+                page={previewPage}
+                totalPages={previewTotalPages}
+                total={previewTotal}
+                onPageChange={setPreviewPage}
+                loading={previewLoading}
+              />
+            </>
+          )}
+        </TabsContent>
+
+        {/* Logs Tab */}
+        <TabsContent value="logs" className="mt-5 space-y-4">
+          <FilterToolbar
+            rightSlot={
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => runScan(true)}
-                disabled={scanning || !config?.enabled}
+                onClick={fetchLogs}
+                disabled={logsLoading}
+                className="h-8 text-xs gap-1.5"
               >
-                {scanning ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Play className="h-4 w-4 mr-2" />}
-                试运行
+                <RefreshCw className={cn('h-3.5 w-3.5', logsLoading && 'animate-spin')} />
+                刷新日志
               </Button>
-              <Button
-                size="sm"
-                onClick={() => runScan(false)}
-                disabled={scanning || !config?.enabled}
-              >
-                {scanning ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Play className="h-4 w-4 mr-2" />}
-                执行分配
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent>
-            {!config?.enabled && (
-              <div className="text-center py-4 text-muted-foreground">
-                请先启用自动分组功能
-              </div>
-            )}
-            {config?.enabled && (
-              <>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>ID</TableHead>
-                      <TableHead>用户名</TableHead>
-                      <TableHead>当前分组</TableHead>
-                      <TableHead>注册来源</TableHead>
-                      <TableHead>注册时间</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {previewLoading ? (
-                      <TableRow>
-                        <TableCell colSpan={5} className="text-center py-8">
-                          <Loader2 className="h-6 w-6 animate-spin mx-auto" />
-                        </TableCell>
-                      </TableRow>
-                    ) : previewUsers.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
-                          没有待分配的用户
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      previewUsers.map((user) => (
-                        <TableRow key={user.id}>
-                          <TableCell>{user.id}</TableCell>
-                          <TableCell>{user.username}</TableCell>
-                          <TableCell>
-                            <Badge variant="outline">{user.group || 'default'}</Badge>
-                          </TableCell>
-                          <TableCell>{renderSourceBadge(user.source)}</TableCell>
-                          <TableCell>{formatTime(user.created_time)}</TableCell>
-                        </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
+            }
+          >
+            <span className="text-xs font-medium text-foreground">分组变更审计日志</span>
+            <Badge variant="secondary" className="text-[11px] font-normal tabular-nums">
+              共 {logsTotal.toLocaleString('zh-CN')} 条
+            </Badge>
+          </FilterToolbar>
 
-                {/* Pagination */}
-                {previewTotalPages > 1 && (
-                  <div className="flex items-center justify-between mt-4">
-                    <p className="text-sm text-muted-foreground">
-                      共 {previewTotal} 条记录
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setPreviewPage((p) => Math.max(1, p - 1))}
-                        disabled={previewPage === 1}
-                      >
-                        <ChevronLeft className="h-4 w-4" />
-                      </Button>
-                      <span className="text-sm">
-                        {previewPage} / {previewTotalPages}
-                      </span>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setPreviewPage((p) => Math.min(previewTotalPages, p + 1))}
-                        disabled={previewPage === previewTotalPages}
-                      >
-                        <ChevronRight className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Logs Tab */}
-      {activeTab === 'logs' && (
-        <Card>
-          <CardHeader>
-            <CardTitle>分配日志</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>时间</TableHead>
-                  <TableHead>用户</TableHead>
-                  <TableHead>原分组</TableHead>
-                  <TableHead>新分组</TableHead>
-                  <TableHead>来源</TableHead>
-                  <TableHead>操作</TableHead>
-                  <TableHead>操作者</TableHead>
-                  <TableHead></TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {logsLoading ? (
+          {logsLoading && logs.length === 0 ? (
+            <TableSkeleton rows={6} columns={7} />
+          ) : logs.length === 0 ? (
+            <EmptyState
+              icon={Clock}
+              title="暂无分配日志记录"
+              description="执行自动分组扫描或回滚恢复后将在此生成审计记录"
+            />
+          ) : (
+            <>
+              <Table>
+                <TableHeader>
                   <TableRow>
-                    <TableCell colSpan={8} className="text-center py-8">
-                      <Loader2 className="h-6 w-6 animate-spin mx-auto" />
-                    </TableCell>
+                    <TableHead>时间</TableHead>
+                    <TableHead>用户</TableHead>
+                    <TableHead>分组变更</TableHead>
+                    <TableHead>来源</TableHead>
+                    <TableHead>动作</TableHead>
+                    <TableHead>执行者</TableHead>
+                    <TableHead className="w-20 text-right">操作</TableHead>
                   </TableRow>
-                ) : logs.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
-                      暂无日志记录
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  logs.map((log) => (
+                </TableHeader>
+                <TableBody>
+                  {logs.map((log) => (
                     <TableRow key={log.id}>
-                      <TableCell>{formatTime(log.created_at)}</TableCell>
-                      <TableCell>
-                        {log.username}
-                        <span className="text-muted-foreground ml-1">#{log.user_id}</span>
+                      <TableCell className="text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+                        {formatTime(log.created_at)}
                       </TableCell>
                       <TableCell>
-                        <Badge variant="outline">{log.old_group}</Badge>
+                        <button
+                          type="button"
+                          onClick={() => inspectUser(log.user_id, log.username)}
+                          className="text-sm font-medium text-foreground hover:text-primary hover:underline underline-offset-4"
+                          title="点击查看用户画像"
+                        >
+                          {log.username}
+                        </button>
+                        <span className="text-xs font-mono tabular-nums text-muted-foreground ml-1.5">
+                          #{log.user_id}
+                        </span>
                       </TableCell>
                       <TableCell>
-                        <Badge variant="outline">{log.new_group}</Badge>
+                        <div className="inline-flex items-center gap-1.5">
+                          <Badge variant="outline" className="font-mono text-[11px] text-muted-foreground">
+                            {log.old_group}
+                          </Badge>
+                          <ArrowRight className="h-3 w-3 text-muted-foreground shrink-0" />
+                          <Badge variant="outline" className="font-mono text-[11px]">
+                            {log.new_group}
+                          </Badge>
+                        </div>
                       </TableCell>
                       <TableCell>{renderSourceBadge(log.source)}</TableCell>
                       <TableCell>
-                        <Badge variant={log.action === 'assign' ? 'default' : 'secondary'}>
+                        <Badge
+                          variant={log.action === 'assign' ? 'success' : 'secondary'}
+                          className="text-[11px]"
+                        >
                           {log.action === 'assign' ? '分配' : '恢复'}
                         </Badge>
                       </TableCell>
-                      <TableCell>{log.operator}</TableCell>
-                      <TableCell>
+                      <TableCell className="text-xs text-muted-foreground font-mono">
+                        {log.operator}
+                      </TableCell>
+                      <TableCell className="text-right">
                         {log.action === 'assign' && (
                           <Button
                             variant="ghost"
                             size="sm"
+                            className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
                             onClick={() => revertUser(log.id)}
                             disabled={reverting === log.id}
+                            title="回滚至原分组"
                           >
                             {reverting === log.id ? (
-                              <Loader2 className="h-4 w-4 animate-spin" />
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             ) : (
-                              <RotateCcw className="h-4 w-4" />
+                              <>
+                                <RotateCcw className="h-3.5 w-3.5 mr-1" />
+                                恢复
+                              </>
                             )}
                           </Button>
                         )}
                       </TableCell>
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
+                  ))}
+                </TableBody>
+              </Table>
 
-            {/* Pagination */}
-            {logsTotalPages > 1 && (
-              <div className="flex items-center justify-between mt-4">
-                <p className="text-sm text-muted-foreground">共 {logsTotal} 条记录</p>
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setLogsPage((p) => Math.max(1, p - 1))}
-                    disabled={logsPage === 1}
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                  </Button>
-                  <span className="text-sm">
-                    {logsPage} / {logsTotalPages}
-                  </span>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setLogsPage((p) => Math.min(logsTotalPages, p + 1))}
-                    disabled={logsPage === logsTotalPages}
-                  >
-                    <ChevronRight className="h-4 w-4" />
-                  </Button>
-                </div>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      )}
+              <PaginationBar
+                page={logsPage}
+                totalPages={logsTotalPages}
+                total={logsTotal}
+                onPageChange={setLogsPage}
+                loading={logsLoading}
+              />
+            </>
+          )}
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }

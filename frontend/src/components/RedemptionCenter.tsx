@@ -36,25 +36,35 @@ export function RedemptionCenter() {
     syncViewToURL(view)
   }, [view])
 
+  useEffect(() => {
+    const handlePopState = () => {
+      setView(getInitialView())
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
+
   return (
-    <Tabs value={view} onValueChange={(value) => setView(value as View)} className="space-y-4">
-      <TabsList className="grid w-full grid-cols-3 md:w-auto md:inline-flex">
-        <TabsTrigger value="manage" className="gap-2">
-          <Ticket className="h-4 w-4" />
-          兑换码
-        </TabsTrigger>
-        <TabsTrigger value="generator" className="gap-2">
-          <Plus className="h-4 w-4" />
-          生成器
-        </TabsTrigger>
-        <TabsTrigger value="history" className="gap-2">
-          <Clock className="h-4 w-4" />
-          生成记录
-        </TabsTrigger>
-      </TabsList>
+    <Tabs value={view} onValueChange={(value) => setView(value as View)} className="space-y-5">
+      <div className="flex items-center justify-between border-b border-border pb-3">
+        <TabsList>
+          <TabsTrigger value="manage" className="gap-1.5">
+            <Ticket className="h-3.5 w-3.5" />
+            兑换码库存
+          </TabsTrigger>
+          <TabsTrigger value="generator" className="gap-1.5">
+            <Plus className="h-3.5 w-3.5" />
+            批量生成
+          </TabsTrigger>
+          <TabsTrigger value="history" className="gap-1.5">
+            <Clock className="h-3.5 w-3.5" />
+            生成记录
+          </TabsTrigger>
+        </TabsList>
+      </div>
 
       <TabsContent value="manage" className="mt-0">
-        <Redemptions />
+        <Redemptions onOpenGenerator={() => setView('generator')} />
       </TabsContent>
       <TabsContent value="generator" className="mt-0">
         <Generator />
