@@ -759,7 +759,6 @@ export function Dashboard({ onNavigate }: DashboardProps) {
             subValue="已激活路由能力"
             icon={Box}
             color="sky"
-            onClick={onNavigate ? () => onNavigate('model-status') : undefined}
           />
           <StatCard
             title="兑换码库存"

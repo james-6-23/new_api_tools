@@ -6,7 +6,6 @@ import {
   Users,
   Activity,
   Globe,
-  Monitor,
   UserPlus,
   Key,
   Server,
@@ -27,7 +26,6 @@ export type TabType =
   | 'subscriptions'
   | 'topups'
   | 'analytics'
-  | 'model-status'
   | 'users'
   | 'auto-group'
   | 'tokens'
@@ -77,14 +75,6 @@ export const NAV_ITEMS: NavItem[] = [
     group: 'observability',
     icon: Gauge,
     keywords: ['perf', 'ttft', 'tps', 'node', 'instance', '性能', '首字延迟', '节点心跳'],
-  },
-  {
-    id: 'model-status',
-    label: '模型监控',
-    description: '模型可用性实时状态看板与公开嵌入状态页配置',
-    group: 'observability',
-    icon: Monitor,
-    keywords: ['model', 'status', 'uptime', '模型监控', '状态页'],
   },
   {
     id: 'channels',

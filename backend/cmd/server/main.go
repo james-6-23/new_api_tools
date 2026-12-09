@@ -96,10 +96,9 @@ func main() {
 		handler.RegisterAffiliateStatsRoutes(api)
 		handler.RegisterLogAnalyticsRoutes(api)
 
-		// Phase 2.3: IP Monitoring, Risk Monitoring, Model Status
+		// Phase 2.3: IP Monitoring, Risk Monitoring
 		handler.RegisterIPMonitoringRoutes(api)
 		handler.RegisterRiskMonitoringRoutes(api)
-		handler.RegisterModelStatusRoutes(api)
 
 		// Phase 2.4: Token Management
 		handler.RegisterTokenRoutes(api)
@@ -120,9 +119,6 @@ func main() {
 		handler.RegisterObservabilityV1Routes(api)
 		handler.RegisterSubscriptionRoutes(api)
 	}
-
-	// Public embed routes (no auth)
-	handler.RegisterModelStatusEmbedRoutes(r)
 
 	// ========== 7. Background tasks ==========
 

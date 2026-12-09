@@ -7,7 +7,7 @@ set -euo pipefail
 # 背景：
 #   NewAPI 的部分 fork 支持 LOG_SQL_DSN，把 logs 表整张分离到
 #   独立数据库。此时主库的 logs 表会被冻结、不再更新，本工具若只连主库就读不到
-#   实时日志（dashboard 流量分析、使用日志、模型监控、风控/IP 分析全为 0）。
+#   实时日志（dashboard 流量分析、使用日志、风控/IP 分析全为 0）。
 #
 #   本脚本「只」负责日志库这一特例，刻意不动通用 deploy.sh：
 #     1. 从 NewAPI 容器读取 LOG_SQL_DSN
@@ -376,7 +376,7 @@ main() {
   [[ -n "$need_network" ]] && ensure_tool_on_network "$need_network"
 
   echo ""
-  log_success "完成！日志类查询（仪表盘流量、使用日志、模型监控、风控/IP 分析）现在会读取日志库。"
+  log_success "完成！日志类查询（仪表盘流量、使用日志、风控/IP 分析）现在会读取日志库。"
   log_info "验证： $DOCKER_COMPOSE logs --tail=20 $TOOLS_CONTAINER  并刷新前端仪表盘。"
 }
 

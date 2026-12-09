@@ -23,9 +23,6 @@ const RealtimeRanking = lazy(() =>
 const IPAnalysis = lazy(() =>
   import('./components/IPAnalysis').then((m) => ({ default: m.IPAnalysis }))
 )
-const ModelStatusMonitor = lazy(() =>
-  import('./components/ModelStatusMonitor').then((m) => ({ default: m.ModelStatusMonitor }))
-)
 const AutoGroup = lazy(() =>
   import('./components/AutoGroup').then((m) => ({ default: m.AutoGroup }))
 )
@@ -176,8 +173,6 @@ function App() {
         return <IPAnalysis />
       case 'analytics':
         return <Analytics />
-      case 'model-status':
-        return <ModelStatusMonitor />
       case 'users':
         return <UserManagement />
       case 'tokens':
