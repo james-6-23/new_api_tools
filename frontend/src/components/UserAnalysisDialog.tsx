@@ -1,22 +1,22 @@
-import { useState, useCallback, useEffect, type ReactNode } from 'react'
+import React, { useState, useCallback, useEffect, type ReactNode } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from './Toast'
 import {
-    Eye, Loader2, AlertTriangle, ShieldCheck, ShieldBan, ShieldX,
-    Activity, Globe, Clock, ExternalLink,
+    Loader2, AlertTriangle, ShieldCheck, ShieldBan, ShieldX, ShieldAlert,
+    Activity, Globe, Clock, ExternalLink, Copy, RefreshCw, MapPin, Zap, Gauge,
+    XCircle, MessageSquareOff, Network, ArrowRight, CalendarCheck, MonitorSmartphone,
+    History, Coins, KeyRound, Boxes, Server, Timer,
 } from 'lucide-react'
-import { Card, CardContent } from './ui/card'
 import { Button } from './ui/button'
 import { Badge } from './ui/badge'
-import { Progress } from './ui/progress'
 import { Select } from './ui/select'
+import { Skeleton } from './ui/skeleton'
 import {
     Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter,
 } from './ui/dialog'
 import {
     Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle,
 } from './ui/sheet'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table'
 import { cn, isCloudflareIp } from '../lib/utils'
 
 // ── 类型定义 ──────────────────────────────────────────
@@ -182,6 +182,206 @@ function formatTime(ts: number): string {
     return d.toLocaleString('zh-CN', {
         month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
     })
+}
+
+function formatCompact(n: number): string {
+    if (!n) return '0'
+    if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`
+    if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`
+    if (n >= 1e4) return `${(n / 1e3).toFixed(1)}K`
+    return n.toLocaleString('zh-CN')
+}
+
+/** logs.use_time 单位为秒 */
+function formatSeconds(sec: number): string {
+    if (!sec || sec <= 0) return '0s'
+    if (sec < 60) return `${Number.isInteger(sec) ? sec : sec.toFixed(1)}s`
+    return `${Math.floor(sec / 60)}m${Math.round(sec % 60)}s`
+}
+
+async function copyToClipboard(text: string) {
+    if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text)
+        return
+    }
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.position = 'fixed'
+    ta.style.left = '-9999px'
+    document.body.appendChild(ta)
+    ta.select()
+    document.execCommand('copy')
+    document.body.removeChild(ta)
+}
+
+// ── 展示组件 ──────────────────────────────────────────
+
+type Tone = 'default' | 'danger' | 'warning' | 'success' | 'info'
+
+const TONE_TILE: Record<Tone, string> = {
+    default: 'border-border/70 bg-muted/30',
+    danger: 'border-rose-500/30 bg-rose-500/[0.06]',
+    warning: 'border-amber-500/30 bg-amber-500/[0.07]',
+    success: 'border-emerald-500/25 bg-emerald-500/[0.05]',
+    info: 'border-sky-500/25 bg-sky-500/[0.06]',
+}
+
+const TONE_TEXT: Record<Tone, string> = {
+    default: 'text-foreground',
+    danger: 'text-rose-600 dark:text-rose-400',
+    warning: 'text-amber-600 dark:text-amber-400',
+    success: 'text-emerald-600 dark:text-emerald-400',
+    info: 'text-sky-600 dark:text-sky-400',
+}
+
+const TONE_BAR: Record<Tone, string> = {
+    default: 'bg-muted-foreground/40',
+    danger: 'bg-rose-500',
+    warning: 'bg-amber-500',
+    success: 'bg-emerald-500',
+    info: 'bg-sky-500',
+}
+
+const rateTone = (rate: number, warn: number, danger: number): Tone =>
+    rate >= danger ? 'danger' : rate >= warn ? 'warning' : 'default'
+
+const AVATAR_TONES = [
+    'from-sky-500 to-indigo-500',
+    'from-violet-500 to-fuchsia-500',
+    'from-emerald-500 to-teal-500',
+    'from-amber-500 to-orange-500',
+    'from-rose-500 to-pink-500',
+    'from-cyan-500 to-blue-500',
+]
+
+function Section({
+    icon: Icon, title, badges, aside, children, className,
+}: {
+    icon?: React.ElementType; title: ReactNode; badges?: ReactNode; aside?: ReactNode
+    children: ReactNode; className?: string
+}) {
+    return (
+        <section className={cn('rounded-xl border border-border/80 bg-card p-4 shadow-sm', className)}>
+            <div className="mb-3 flex items-center justify-between gap-2">
+                <h4 className="flex min-w-0 flex-wrap items-center gap-2 text-[13px] font-semibold text-foreground">
+                    {Icon && (
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+                            <Icon className="h-3.5 w-3.5" />
+                        </span>
+                    )}
+                    {title}
+                    {badges}
+                </h4>
+                {aside}
+            </div>
+            {children}
+        </section>
+    )
+}
+
+function MiniStat({ label, value, tone = 'default', hint }: { label: string; value: ReactNode; tone?: Tone; hint?: string }) {
+    return (
+        <div className={cn('rounded-lg border px-3 py-2', TONE_TILE[tone])} title={hint}>
+            <div className="text-[11px] text-muted-foreground">{label}</div>
+            <div className={cn('mt-0.5 text-lg font-semibold leading-tight tabular-nums', TONE_TEXT[tone])}>{value}</div>
+        </div>
+    )
+}
+
+function KpiCard({
+    icon: Icon, label, value, sub, tone = 'default', percent,
+}: {
+    icon: React.ElementType; label: string; value: ReactNode; sub?: ReactNode; tone?: Tone; percent?: number
+}) {
+    return (
+        <div className={cn('rounded-xl border bg-card p-3.5 shadow-sm', tone === 'default' ? 'border-border/80' : TONE_TILE[tone])}>
+            <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+                <span>{label}</span>
+                <Icon className={cn('h-3.5 w-3.5', tone === 'default' ? 'text-muted-foreground/60' : TONE_TEXT[tone])} />
+            </div>
+            <div className={cn('mt-2 text-[22px] font-bold leading-none tabular-nums', TONE_TEXT[tone])}>{value}</div>
+            {percent !== undefined && (
+                <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-muted">
+                    <div className={cn('h-full rounded-full transition-all duration-500', TONE_BAR[tone])} style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />
+                </div>
+            )}
+            {sub && <div className="mt-2 truncate text-[11px] text-muted-foreground">{sub}</div>}
+        </div>
+    )
+}
+
+function RankRow({
+    rank, label, extra, count, percent, barClass, onCopy,
+}: {
+    rank: number; label: ReactNode; extra?: ReactNode; count: number; percent: number; barClass: string; onCopy?: () => void
+}) {
+    return (
+        <div className="group/rank">
+            <div className="flex items-center gap-2 text-xs">
+                <span className={cn(
+                    'flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] font-semibold tabular-nums',
+                    rank === 1 ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground'
+                )}>
+                    {rank}
+                </span>
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    {label}
+                    {extra}
+                    {onCopy && (
+                        <button
+                            type="button"
+                            onClick={onCopy}
+                            className="shrink-0 rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover/rank:opacity-100"
+                            title="复制"
+                            aria-label="复制"
+                        >
+                            <Copy className="h-3 w-3" />
+                        </button>
+                    )}
+                </div>
+                <span className="shrink-0 tabular-nums text-muted-foreground">
+                    {formatAnalysisNumber(count)}
+                    <span className="ml-1 text-[10px] text-muted-foreground/70">{percent.toFixed(0)}%</span>
+                </span>
+            </div>
+            <div className="ml-6 mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+                <div className={cn('h-full rounded-full transition-all duration-500', barClass)} style={{ width: `${Math.min(100, percent)}%` }} />
+            </div>
+        </div>
+    )
+}
+
+function CfTag() {
+    return <span className="shrink-0 rounded border border-orange-500/30 bg-orange-500/10 px-1 text-[9px] font-bold text-orange-600 dark:text-orange-300">CF</span>
+}
+
+function IpVersionTag({ version }: { version?: string }) {
+    if (!version) return null
+    return (
+        <span className={cn(
+            'rounded px-1 py-px text-[10px]',
+            version === 'v6' ? 'bg-violet-500/10 text-violet-600 dark:text-violet-300' : 'bg-muted text-muted-foreground'
+        )}>
+            {version}
+        </span>
+    )
+}
+
+function AnalysisSkeleton() {
+    return (
+        <div className="space-y-4">
+            <Skeleton className="h-14 w-full rounded-xl" />
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-[104px] rounded-xl" />)}
+            </div>
+            <Skeleton className="h-12 w-full rounded-xl" />
+            <Skeleton className="h-36 w-full rounded-xl" />
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <Skeleton className="h-40 rounded-xl" />
+                <Skeleton className="h-40 rounded-xl" />
+            </div>
+        </div>
+    )
 }
 
 // ── Props ─────────────────────────────────────────────
@@ -392,594 +592,588 @@ export function UserAnalysisDialog({
         }
     }
 
+    const handleCopy = async (text: string, label: string) => {
+        try {
+            await copyToClipboard(text)
+            showToast('success', `${label}已复制`)
+        } catch {
+            showToast('error', '复制失败')
+        }
+    }
+
+    const geo = analysis?.risk.ip_geo_analysis
+    const ipSwitch = analysis?.risk.ip_switch_analysis
+    const riskFlags = analysis?.risk.risk_flags ?? []
+    const displayName = analysis?.user.display_name || username
+    const avatarTone = AVATAR_TONES[Math.abs(userId) % AVATAR_TONES.length]
+    const isBanned = analysis?.user.status === 2
+    const switchAbnormal = !!ipSwitch && (
+        ipSwitch.rapid_switch_count >= 3 ||
+        (ipSwitch.avg_ip_duration < 30 && (ipSwitch.real_switch_count ?? ipSwitch.switch_count) >= 3)
+    )
+
     return (
         <>
             <Sheet open={open} onOpenChange={onOpenChange}>
-                <SheetContent side="right" className="sm:max-w-[700px] w-full flex flex-col p-0 gap-0 overflow-hidden">
+                <SheetContent side="right" className="sm:max-w-[720px] w-full flex flex-col p-0 gap-0 overflow-hidden">
                     {/* ── Header ── */}
-                    <SheetHeader className="px-5 py-4 border-b border-border bg-card flex-shrink-0">
-                        <div className="flex justify-between items-start pr-8">
-                            <div>
-                                <SheetTitle className="text-base font-semibold flex items-center gap-2">
-                                    <Eye className="h-4 w-4 text-muted-foreground" />
-                                    用户行为画像
-                                </SheetTitle>
-                                <SheetDescription className="mt-1.5 flex items-center gap-2 flex-wrap">
-                                    <span>用户: <span className="font-mono text-foreground font-medium">{username}</span></span>
-                                    <span className="text-muted-foreground">ID: {userId}</span>
-                                    {headerExtra}
-                                    {analysis?.user?.linux_do_id && (
-                                        <button
-                                            onClick={() => handleLinuxDoLookup(analysis.user.linux_do_id!)}
-                                            disabled={linuxDoLookupLoading === analysis.user.linux_do_id}
-                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100 hover:border-orange-300 dark:bg-orange-900/20 dark:text-orange-300 dark:border-orange-800 dark:hover:bg-orange-900/30 transition-colors disabled:opacity-50 cursor-pointer"
-                                            title="点击查看 Linux.do 用户主页"
-                                        >
-                                            <img src="https://linux.do/uploads/default/optimized/3X/9/d/9dd49731091ce8656e94433a26a3ef36062b3994_2_32x32.png" alt="L" className="w-3.5 h-3.5 rounded-sm" />
-                                            {linuxDoLookupLoading === analysis.user.linux_do_id ? 'Linux.do: 查询中...' : `Linux.do: ${analysis.user.linux_do_id}`}
-                                            <ExternalLink className="w-3 h-3" />
-                                        </button>
+                    <SheetHeader className="relative flex-shrink-0 space-y-0 border-b border-border bg-card px-5 pb-3.5 pt-4 text-left">
+                        <div className="flex items-start gap-3 pr-8">
+                            <div className={cn(
+                                'flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-base font-bold uppercase text-white shadow-sm',
+                                avatarTone
+                            )}>
+                                {(displayName.trim()[0] || '#').toUpperCase()}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                                <SheetTitle className="flex flex-wrap items-center gap-2 text-base font-semibold leading-tight">
+                                    <span className="truncate">{displayName}</span>
+                                    {analysis && (
+                                        isBanned ? (
+                                            <Badge variant="destructive" className="gap-1 px-2 py-0"><ShieldBan className="h-3 w-3" />已禁用</Badge>
+                                        ) : (
+                                            <Badge variant="success" className="gap-1 px-2 py-0"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />正常</Badge>
+                                        )
                                     )}
+                                    {analysis?.user.in_whitelist && (
+                                        <Badge variant="outline" className="gap-1 border-sky-500/30 bg-sky-500/10 px-2 py-0 text-sky-700 dark:text-sky-300">
+                                            <ShieldCheck className="h-3 w-3" />白名单
+                                        </Badge>
+                                    )}
+                                </SheetTitle>
+                                <SheetDescription asChild>
+                                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                                        {analysis?.user.display_name && analysis.user.display_name !== username && (
+                                            <span className="font-mono">@{username}</span>
+                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={() => handleCopy(String(userId), '用户 ID')}
+                                            className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/40 px-1.5 py-0.5 font-mono tabular-nums hover:border-foreground/30 hover:text-foreground transition-colors"
+                                            title="复制用户 ID"
+                                        >
+                                            ID {userId}
+                                            <Copy className="h-2.5 w-2.5" />
+                                        </button>
+                                        {analysis?.user.group && (
+                                            <span className="rounded-md border border-border bg-muted/40 px-1.5 py-0.5">分组 {analysis.user.group}</span>
+                                        )}
+                                        {analysis?.user.email && (
+                                            <span className="max-w-[200px] truncate" title={analysis.user.email}>{analysis.user.email}</span>
+                                        )}
+                                        {headerExtra}
+                                        {analysis?.user?.linux_do_id && (
+                                            <button
+                                                type="button"
+                                                onClick={() => handleLinuxDoLookup(analysis.user.linux_do_id!)}
+                                                disabled={linuxDoLookupLoading === analysis.user.linux_do_id}
+                                                className="inline-flex items-center gap-1 rounded-md border border-orange-500/30 bg-orange-500/10 px-1.5 py-0.5 font-medium text-orange-700 transition-colors hover:bg-orange-500/15 disabled:opacity-50 dark:text-orange-300"
+                                                title="点击查看 Linux.do 用户主页"
+                                            >
+                                                <img src="https://linux.do/uploads/default/optimized/3X/9/d/9dd49731091ce8656e94433a26a3ef36062b3994_2_32x32.png" alt="L" className="h-3 w-3 rounded-sm" />
+                                                {linuxDoLookupLoading === analysis.user.linux_do_id ? '查询中...' : `Linux.do ${analysis.user.linux_do_id}`}
+                                                <ExternalLink className="h-2.5 w-2.5" />
+                                            </button>
+                                        )}
+                                    </div>
                                 </SheetDescription>
                             </div>
-                            {!hideWindowSelector && (
-                                <Select
-                                    value={analysisWindow}
-                                    onChange={(e) => setAnalysisWindow(e.target.value)}
-                                    className="w-28 h-8 text-xs"
-                                >
+                        </div>
+
+                        {/* 时间窗口 + 刷新 */}
+                        <div className="mt-3 flex items-center justify-between gap-2">
+                            {!hideWindowSelector ? (
+                                <div className="inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border border-border bg-muted/40 p-0.5" role="tablist" aria-label="分析时间窗口">
                                     {Object.entries(WINDOW_LABELS).map(([key, label]) => (
-                                        <option key={key} value={key}>{label}</option>
+                                        <button
+                                            key={key}
+                                            type="button"
+                                            role="tab"
+                                            aria-selected={analysisWindow === key}
+                                            onClick={() => setAnalysisWindow(key)}
+                                            disabled={analysisLoading}
+                                            title={`近 ${label}`}
+                                            className={cn(
+                                                'h-6 whitespace-nowrap rounded-md px-2.5 text-[11px] font-medium tabular-nums transition-colors disabled:cursor-wait',
+                                                analysisWindow === key
+                                                    ? 'bg-card text-foreground shadow-sm ring-1 ring-border'
+                                                    : 'text-muted-foreground hover:text-foreground'
+                                            )}
+                                        >
+                                            {key}
+                                        </button>
                                     ))}
-                                </Select>
+                                </div>
+                            ) : (
+                                <span className="text-[11px] text-muted-foreground">窗口 {WINDOW_LABELS[analysisWindow] || analysisWindow}</span>
                             )}
+                            <div className="flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground">
+                                {analysis && (
+                                    <span className="hidden tabular-nums sm:inline" title="统计区间">
+                                        {formatTime(analysis.range.start_time)} → {formatTime(analysis.range.end_time)}
+                                    </span>
+                                )}
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => fetchUserAnalysis()}
+                                    disabled={analysisLoading}
+                                    className="h-7 w-7 p-0"
+                                    title="刷新"
+                                    aria-label="刷新"
+                                >
+                                    <RefreshCw className={cn('h-3.5 w-3.5', analysisLoading && 'animate-spin')} />
+                                </Button>
+                            </div>
                         </div>
                     </SheetHeader>
 
                     {/* ── Body ── */}
-                    <div className="flex-1 overflow-y-auto p-5 min-h-0 bg-background">
-                        {analysisLoading ? (
-                            <div className="h-64 flex flex-col items-center justify-center text-muted-foreground">
-                                <Loader2 className="h-8 w-8 mb-4 animate-spin text-primary/50" />
-                                <p>正在分析用户行为数据...</p>
-                            </div>
+                    <div className="min-h-0 flex-1 overflow-y-auto bg-muted/30 p-4 sm:p-5">
+                        {analysisLoading && !analysis ? (
+                            <AnalysisSkeleton />
                         ) : analysis ? (
-                            <div className="space-y-6">
-                                {/* Risk Flags */}
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <Badge variant="secondary" className="px-3 py-1 bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">
-                                        RPM: {analysis.risk.requests_per_minute.toFixed(1)}
-                                    </Badge>
-                                    <Badge variant="secondary" className="px-3 py-1 bg-purple-50 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300">
-                                        均额: ${((analysis.risk.avg_quota_per_request || 0) / 500000).toFixed(4)}
-                                    </Badge>
-                                    {analysis.risk.risk_flags.length > 0 ? (
-                                        analysis.risk.risk_flags.map((f) => (
-                                            <Badge key={f} variant="destructive" className="px-3 py-1 animate-pulse">
-                                                <AlertTriangle className="w-3 h-3 mr-1" /> {RISK_FLAG_LABELS[f] || f}
-                                            </Badge>
-                                        ))
-                                    ) : (
-                                        <Badge variant="success" className="px-3 py-1 bg-green-50 text-green-700 border-green-200 dark:bg-green-900/30 dark:text-green-300">
-                                            <ShieldCheck className="w-3 h-3 mr-1" /> 无明显异常
-                                        </Badge>
-                                    )}
-                                </div>
-
-                                {/* Summary Stats */}
-                                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                                    <Card className="bg-muted/20 border-none shadow-sm">
-                                        <CardContent className="p-4 text-center">
-                                            <div className="text-xs text-muted-foreground mb-1 uppercase tracking-wider">请求总数</div>
-                                            <div className="text-2xl font-bold tabular-nums">{formatAnalysisNumber(analysis.summary.total_requests)}</div>
-                                        </CardContent>
-                                    </Card>
-                                    <Card className={cn("border-none shadow-sm", analysis.summary.failure_rate > 0.5 ? "bg-red-50 dark:bg-red-950/20" : "bg-muted/20")}>
-                                        <CardContent className="p-4 text-center">
-                                            <div className="text-xs text-muted-foreground mb-1 uppercase tracking-wider">失败率</div>
-                                            <div className={cn("text-2xl font-bold tabular-nums", analysis.summary.failure_rate > 0.5 && "text-red-600")}>
-                                                {(analysis.summary.failure_rate * 100).toFixed(1)}%
-                                            </div>
-                                        </CardContent>
-                                    </Card>
-                                    <Card className={cn("border-none shadow-sm", analysis.summary.empty_rate > 0.5 ? "bg-yellow-50 dark:bg-yellow-950/20" : "bg-muted/20")}>
-                                        <CardContent className="p-4 text-center">
-                                            <div className="text-xs text-muted-foreground mb-1 uppercase tracking-wider">空回复率</div>
-                                            <div className={cn("text-2xl font-bold tabular-nums", analysis.summary.empty_rate > 0.5 && "text-yellow-600")}>
-                                                {(analysis.summary.empty_rate * 100).toFixed(1)}%
-                                            </div>
-                                        </CardContent>
-                                    </Card>
-                                    <Card className="bg-muted/20 border-none shadow-sm">
-                                        <CardContent className="p-4 text-center">
-                                            <div className="text-xs text-muted-foreground mb-1 uppercase tracking-wider">IP 来源</div>
-                                            <div className="text-2xl font-bold tabular-nums">{formatAnalysisNumber(analysis.summary.unique_ips)}</div>
-                                            {analysis.risk.ip_geo_analysis?.geo_available && (
-                                                <div className="text-[11px] text-muted-foreground mt-1">
-                                                    城 {analysis.risk.ip_geo_analysis.unique_cities}
-                                                    {analysis.risk.ip_geo_analysis.unique_countries > 1 && (
-                                                        <span> · 国 {analysis.risk.ip_geo_analysis.unique_countries}</span>
-                                                    )}
-                                                </div>
-                                            )}
-                                        </CardContent>
-                                    </Card>
-                                </div>
-
-                                {/* 地理分布：同城抖动 vs 跨城 */}
-                                {analysis.risk.ip_geo_analysis?.geo_available && (
-                                    <div className="space-y-3">
-                                        <h4 className="text-sm font-semibold text-muted-foreground flex items-center gap-2">
-                                            <Globe className="w-4 h-4" />
-                                            地理分布
-                                            {analysis.risk.ip_geo_analysis.unique_cities <= 1 && analysis.summary.unique_ips > 5 && (
-                                                <Badge variant="outline" className="text-xs px-1.5 py-0 bg-emerald-50 text-emerald-700 border-emerald-200">
-                                                    同城 IP 抖动（一般不风控）
-                                                </Badge>
-                                            )}
-                                            {(analysis.risk.ip_geo_analysis.cross_city_switches > 0 || analysis.risk.ip_geo_analysis.unique_cities >= 2) && (
-                                                <Badge variant="destructive" className="text-xs px-1.5 py-0">
-                                                    存在跨城
-                                                </Badge>
-                                            )}
-                                        </h4>
-                                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                                            <div className="rounded-lg border bg-muted/30 p-2.5 text-center">
-                                                <div className="text-lg font-bold">{analysis.risk.ip_geo_analysis.unique_cities}</div>
-                                                <div className="text-xs text-muted-foreground">城市数</div>
-                                            </div>
-                                            <div className="rounded-lg border bg-muted/30 p-2.5 text-center">
-                                                <div className="text-lg font-bold">{analysis.risk.ip_geo_analysis.unique_countries}</div>
-                                                <div className="text-xs text-muted-foreground">国家数</div>
-                                            </div>
-                                            <div className={cn(
-                                                "rounded-lg border p-2.5 text-center",
-                                                analysis.risk.ip_geo_analysis.cross_city_switches > 0
-                                                    ? "bg-red-50 border-red-200 dark:bg-red-900/20 dark:border-red-800"
-                                                    : "bg-muted/30"
-                                            )}>
-                                                <div className={cn(
-                                                    "text-lg font-bold",
-                                                    analysis.risk.ip_geo_analysis.cross_city_switches > 0 && "text-red-600"
-                                                )}>
-                                                    {analysis.risk.ip_geo_analysis.cross_city_switches}
-                                                </div>
-                                                <div className="text-xs text-muted-foreground">跨城切换</div>
-                                            </div>
-                                            <div className="rounded-lg border bg-muted/30 p-2.5 text-center">
-                                                <div className="text-lg font-bold text-emerald-600">
-                                                    {analysis.risk.ip_geo_analysis.same_city_switches}
-                                                </div>
-                                                <div className="text-xs text-muted-foreground">同城切换</div>
-                                            </div>
+                            <div className={cn('space-y-4 transition-opacity', analysisLoading && 'pointer-events-none opacity-60')}>
+                                {/* 风险结论 */}
+                                <div className={cn(
+                                    'flex flex-col gap-2.5 rounded-xl border p-3.5 sm:flex-row sm:items-center sm:justify-between',
+                                    riskFlags.length > 0
+                                        ? 'border-rose-500/30 bg-rose-500/[0.06]'
+                                        : 'border-emerald-500/25 bg-emerald-500/[0.05]'
+                                )}>
+                                    <div className="flex min-w-0 items-start gap-2.5">
+                                        <div className={cn(
+                                            'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
+                                            riskFlags.length > 0 ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                        )}>
+                                            {riskFlags.length > 0 ? <ShieldAlert className="h-4 w-4" /> : <ShieldCheck className="h-4 w-4" />}
                                         </div>
-                                        {(analysis.risk.ip_geo_analysis.locations?.length ?? 0) > 0 && (
-                                            <div className="flex flex-wrap gap-2">
-                                                {analysis.risk.ip_geo_analysis.locations!.slice(0, 8).map((loc) => (
-                                                    <Badge key={loc.key} variant="secondary" className="px-2 py-1 font-normal">
+                                        <div className="min-w-0">
+                                            <div className={cn('text-sm font-semibold', riskFlags.length > 0 ? 'text-rose-700 dark:text-rose-300' : 'text-emerald-700 dark:text-emerald-300')}>
+                                                {riskFlags.length > 0 ? `发现 ${riskFlags.length} 项风险信号` : '未发现明显异常'}
+                                            </div>
+                                            {riskFlags.length > 0 ? (
+                                                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                                    {riskFlags.map((f) => (
+                                                        <span key={f} className="inline-flex items-center gap-1 rounded-full border border-rose-500/30 bg-card px-2 py-0.5 text-[11px] font-medium text-rose-700 dark:text-rose-300" title={f}>
+                                                            <AlertTriangle className="h-3 w-3" />
+                                                            {RISK_FLAG_LABELS[f] || f}
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            ) : (
+                                                <div className="mt-0.5 text-[11px] text-muted-foreground">请求频率、失败率、IP 与地理分布均在正常范围内</div>
+                                            )}
+                                        </div>
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-4 border-t border-border/60 pt-2.5 sm:border-l sm:border-t-0 sm:pl-4 sm:pt-0">
+                                        <div title="平均每分钟请求数">
+                                            <div className="flex items-center gap-1 text-[10px] text-muted-foreground"><Gauge className="h-3 w-3" />RPM</div>
+                                            <div className="text-sm font-semibold tabular-nums">{analysis.risk.requests_per_minute.toFixed(1)}</div>
+                                        </div>
+                                        <div title="平均每次请求消耗额度">
+                                            <div className="flex items-center gap-1 text-[10px] text-muted-foreground"><Coins className="h-3 w-3" />均额</div>
+                                            <div className="text-sm font-semibold tabular-nums">${((analysis.risk.avg_quota_per_request || 0) / 500000).toFixed(4)}</div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* 核心指标 */}
+                                <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                                    <KpiCard
+                                        icon={Activity}
+                                        label="请求总数"
+                                        value={formatAnalysisNumber(analysis.summary.total_requests)}
+                                        sub={
+                                            <>
+                                                <span className="text-emerald-600 dark:text-emerald-400">成功 {formatAnalysisNumber(analysis.summary.success_requests)}</span>
+                                                <span className="mx-1 text-muted-foreground/50">·</span>
+                                                <span className={analysis.summary.failure_requests > 0 ? 'text-rose-600 dark:text-rose-400' : ''}>失败 {formatAnalysisNumber(analysis.summary.failure_requests)}</span>
+                                            </>
+                                        }
+                                    />
+                                    <KpiCard
+                                        icon={XCircle}
+                                        label="失败率"
+                                        value={`${(analysis.summary.failure_rate * 100).toFixed(1)}%`}
+                                        tone={rateTone(analysis.summary.failure_rate, 0.2, 0.5)}
+                                        percent={analysis.summary.failure_rate * 100}
+                                        sub={`${formatAnalysisNumber(analysis.summary.failure_requests)} 次失败`}
+                                    />
+                                    <KpiCard
+                                        icon={MessageSquareOff}
+                                        label="空回复率"
+                                        value={`${(analysis.summary.empty_rate * 100).toFixed(1)}%`}
+                                        tone={analysis.summary.empty_rate >= 0.5 ? 'warning' : 'default'}
+                                        percent={analysis.summary.empty_rate * 100}
+                                        sub={`${formatAnalysisNumber(analysis.summary.empty_count)} 次空回复`}
+                                    />
+                                    <KpiCard
+                                        icon={Network}
+                                        label="IP 来源"
+                                        value={formatAnalysisNumber(analysis.summary.unique_ips)}
+                                        tone={riskFlags.includes('MANY_IPS') ? 'danger' : 'default'}
+                                        sub={geo?.geo_available
+                                            ? `${geo.unique_cities} 个城市${geo.unique_countries > 1 ? ` · ${geo.unique_countries} 个国家` : ''}`
+                                            : '独立 IP 数'}
+                                    />
+                                </div>
+
+                                {/* 用量概览 */}
+                                <div className="grid grid-cols-3 divide-x divide-border/70 rounded-xl border border-border/80 bg-card shadow-sm sm:grid-cols-6">
+                                    {[
+                                        { icon: Coins, label: '消耗额度', value: `$${(analysis.summary.quota_used / 500000).toFixed(2)}` },
+                                        { icon: ArrowRight, label: '输入 Tokens', value: formatCompact(analysis.summary.prompt_tokens) },
+                                        { icon: ArrowRight, label: '输出 Tokens', value: formatCompact(analysis.summary.completion_tokens), flip: true },
+                                        { icon: Timer, label: '平均耗时', value: formatSeconds(analysis.summary.avg_use_time) },
+                                        { icon: KeyRound, label: '令牌 / 模型', value: `${analysis.summary.unique_tokens} / ${analysis.summary.unique_models}` },
+                                        { icon: Server, label: '渠道数', value: analysis.summary.unique_channels },
+                                    ].map((item, idx) => (
+                                        <div key={item.label} className={cn('px-3 py-2.5', idx >= 3 && 'border-t border-border/70 sm:border-t-0')}>
+                                            <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
+                                                <item.icon className={cn('h-3 w-3', item.flip && 'rotate-180')} />
+                                                {item.label}
+                                            </div>
+                                            <div className="mt-0.5 truncate text-[13px] font-semibold tabular-nums">{item.value}</div>
+                                        </div>
+                                    ))}
+                                </div>
+
+                                {/* 地理分布 */}
+                                {geo?.geo_available && (
+                                    <Section
+                                        icon={Globe}
+                                        title="地理分布"
+                                        badges={
+                                            <>
+                                                {geo.unique_cities <= 1 && analysis.summary.unique_ips > 5 && (
+                                                    <Badge variant="success" className="px-1.5 py-0 text-[10px] font-normal">同城 IP 抖动（一般不风控）</Badge>
+                                                )}
+                                                {(geo.cross_city_switches > 0 || geo.unique_cities >= 2) && (
+                                                    <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">存在跨城</Badge>
+                                                )}
+                                            </>
+                                        }
+                                    >
+                                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                                            <MiniStat label="城市数" value={geo.unique_cities} tone={geo.unique_cities >= 3 ? 'warning' : 'default'} />
+                                            <MiniStat label="国家数" value={geo.unique_countries} tone={geo.unique_countries > 1 ? 'warning' : 'default'} />
+                                            <MiniStat label="跨城切换" value={geo.cross_city_switches} tone={geo.cross_city_switches > 0 ? 'danger' : 'default'} />
+                                            <MiniStat label="同城切换" value={geo.same_city_switches} tone={geo.same_city_switches > 0 ? 'success' : 'default'} />
+                                        </div>
+                                        {(geo.locations?.length ?? 0) > 0 && (
+                                            <div className="mt-3 flex flex-wrap gap-1.5">
+                                                {geo.locations!.slice(0, 8).map((loc) => (
+                                                    <span
+                                                        key={loc.key}
+                                                        className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 py-0.5 pl-1.5 pr-2 text-[11px]"
+                                                        title={loc.ips?.join('\n')}
+                                                    >
+                                                        <MapPin className="h-3 w-3 text-primary/70" />
                                                         {loc.label || loc.key}
-                                                        <span className="ml-1 text-muted-foreground tabular-nums">{loc.ip_count} IP</span>
-                                                    </Badge>
+                                                        <span className="tabular-nums text-muted-foreground">· {loc.ip_count} IP</span>
+                                                    </span>
                                                 ))}
                                             </div>
                                         )}
-                                    </div>
+                                    </Section>
                                 )}
 
-                                {/* Models and IPs */}
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                    <div className="space-y-3">
-                                        <h4 className="text-sm font-semibold text-muted-foreground flex items-center gap-2">
-                                            <Activity className="w-4 h-4" />
-                                            模型偏好 (Top 5)
-                                        </h4>
-                                        {analysis.top_models.slice(0, 5).length ? (
-                                            analysis.top_models.slice(0, 5).map((m) => {
-                                                const pct = analysis.summary.total_requests ? (m.requests / analysis.summary.total_requests) * 100 : 0
-                                                return (
-                                                    <div key={m.model_name} className="space-y-1.5">
-                                                        <div className="flex justify-between text-xs">
-                                                            <span className="font-medium truncate max-w-[180px]">{m.model_name}</span>
-                                                            <span className="text-muted-foreground tabular-nums">{formatAnalysisNumber(m.requests)} ({pct.toFixed(0)}%)</span>
-                                                        </div>
-                                                        <Progress value={pct} className="h-1.5" />
-                                                    </div>
-                                                )
-                                            })
-                                        ) : <div className="text-xs text-muted-foreground italic">无数据</div>}
-                                    </div>
+                                {/* 模型偏好 / 来源 IP */}
+                                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                                    <Section icon={Boxes} title="模型偏好" badges={<span className="text-[11px] font-normal text-muted-foreground">Top 5</span>}>
+                                        {analysis.top_models.length ? (
+                                            <div className="space-y-3">
+                                                {analysis.top_models.slice(0, 5).map((m, idx) => {
+                                                    const pct = analysis.summary.total_requests ? (m.requests / analysis.summary.total_requests) * 100 : 0
+                                                    return (
+                                                        <RankRow
+                                                            key={m.model_name}
+                                                            rank={idx + 1}
+                                                            label={<span className="truncate font-medium" title={m.model_name}>{m.model_name}</span>}
+                                                            count={m.requests}
+                                                            percent={pct}
+                                                            barClass="bg-gradient-to-r from-indigo-500 to-violet-500"
+                                                            onCopy={() => handleCopy(m.model_name, '模型名')}
+                                                        />
+                                                    )
+                                                })}
+                                            </div>
+                                        ) : <div className="py-6 text-center text-xs text-muted-foreground">暂无数据</div>}
+                                    </Section>
 
-                                    <div className="space-y-3">
-                                        <h4 className="text-sm font-semibold text-muted-foreground flex items-center gap-2">
-                                            <Globe className="w-4 h-4" />
-                                            来源 IP (Top 5)
-                                        </h4>
-                                        {analysis.top_ips.slice(0, 5).length ? (
-                                            analysis.top_ips.slice(0, 5).map((ipItem) => {
-                                                const pct = analysis.summary.total_requests ? (ipItem.requests / analysis.summary.total_requests) * 100 : 0
-                                                return (
-                                                    <div key={ipItem.ip} className="space-y-1.5">
-                                                        <div className="flex justify-between text-xs">
-                                                            <div className="flex items-center gap-1.5 min-w-0">
-                                                                <span className="font-medium font-mono truncate">{ipItem.ip}</span>
-                                                                {ipItem.geo_label && (
-                                                                    <span className="text-[10px] text-muted-foreground truncate max-w-[100px]" title={ipItem.geo_label}>
-                                                                        {ipItem.geo_label}
-                                                                    </span>
-                                                                )}
-                                                                {isCloudflareIp(ipItem.ip) && (
-                                                                    <span className="bg-orange-100 text-orange-700 border border-orange-200 px-1 py-0 text-[9px] font-bold rounded shrink-0">CF</span>
-                                                                )}
-                                                            </div>
-                                                            <span className="text-muted-foreground tabular-nums">{formatAnalysisNumber(ipItem.requests)} ({pct.toFixed(0)}%)</span>
-                                                        </div>
-                                                        <Progress value={pct} className="h-1.5" />
-                                                    </div>
-                                                )
-                                            })
-                                        ) : <div className="text-xs text-muted-foreground italic">无数据</div>}
-                                    </div>
+                                    <Section icon={Network} title="来源 IP" badges={<span className="text-[11px] font-normal text-muted-foreground">Top 5</span>}>
+                                        {analysis.top_ips.length ? (
+                                            <div className="space-y-3">
+                                                {analysis.top_ips.slice(0, 5).map((ipItem, idx) => {
+                                                    const pct = analysis.summary.total_requests ? (ipItem.requests / analysis.summary.total_requests) * 100 : 0
+                                                    return (
+                                                        <RankRow
+                                                            key={ipItem.ip}
+                                                            rank={idx + 1}
+                                                            label={<span className="truncate font-mono font-medium" title={ipItem.ip}>{ipItem.ip}</span>}
+                                                            extra={
+                                                                <>
+                                                                    {isCloudflareIp(ipItem.ip) && <CfTag />}
+                                                                    {ipItem.geo_label && (
+                                                                        <span className="min-w-0 truncate text-[10px] text-muted-foreground" title={ipItem.geo_label}>{ipItem.geo_label}</span>
+                                                                    )}
+                                                                </>
+                                                            }
+                                                            count={ipItem.requests}
+                                                            percent={pct}
+                                                            barClass="bg-gradient-to-r from-sky-500 to-cyan-400"
+                                                            onCopy={() => handleCopy(ipItem.ip, 'IP')}
+                                                        />
+                                                    )
+                                                })}
+                                            </div>
+                                        ) : <div className="py-6 text-center text-xs text-muted-foreground">暂无数据</div>}
+                                    </Section>
                                 </div>
 
                                 {/* IP 切换分析 */}
-                                {showIPSwitchAnalysis && analysis.risk.ip_switch_analysis && analysis.risk.ip_switch_analysis.switch_count > 0 && (
-                                    <div className="space-y-3">
-                                        <h4 className="text-sm font-semibold text-muted-foreground flex items-center gap-2">
-                                            IP 切换分析
-                                            {(analysis.risk.ip_switch_analysis.rapid_switch_count >= 3 ||
-                                                (analysis.risk.ip_switch_analysis.avg_ip_duration < 30 && (analysis.risk.ip_switch_analysis.real_switch_count ?? analysis.risk.ip_switch_analysis.switch_count) >= 3)) && (
-                                                    <Badge variant="destructive" className="text-xs px-1.5 py-0">异常</Badge>
+                                {showIPSwitchAnalysis && ipSwitch && ipSwitch.switch_count > 0 && (
+                                    <Section
+                                        icon={ArrowRight}
+                                        title="IP 切换分析"
+                                        badges={
+                                            <>
+                                                {switchAbnormal && <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">异常</Badge>}
+                                                {(ipSwitch.dual_stack_switches ?? 0) > 0 && (
+                                                    <Badge variant="outline" className="border-sky-500/30 bg-sky-500/10 px-1.5 py-0 text-[10px] text-sky-700 dark:text-sky-300">双栈用户</Badge>
                                                 )}
-                                            {(analysis.risk.ip_switch_analysis.dual_stack_switches ?? 0) > 0 && (
-                                                <Badge variant="outline" className="text-xs px-1.5 py-0 bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/20 dark:text-blue-400">
-                                                    双栈用户
-                                                </Badge>
-                                            )}
-                                        </h4>
-
-                                        {/* 统计卡片 */}
-                                        <div className="grid grid-cols-4 gap-2">
-                                            <div className="rounded-lg border bg-muted/30 p-2.5 text-center">
-                                                <div className="text-lg font-bold">{analysis.risk.ip_switch_analysis.real_switch_count ?? analysis.risk.ip_switch_analysis.switch_count}</div>
-                                                <div className="text-xs text-muted-foreground">真实切换</div>
+                                            </>
+                                        }
+                                        aside={
+                                            <div className="hidden items-center gap-2 text-[10px] text-muted-foreground sm:flex">
+                                                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-sky-500" />双栈</span>
+                                                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" />同城</span>
+                                                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-rose-500" />跨城/快速</span>
                                             </div>
-                                            <div className={cn(
-                                                "rounded-lg border p-2.5 text-center",
-                                                (analysis.risk.ip_switch_analysis.dual_stack_switches ?? 0) > 0
-                                                    ? "bg-blue-50 border-blue-200 dark:bg-blue-900/20 dark:border-blue-800"
-                                                    : "bg-muted/30"
-                                            )}>
-                                                <div className={cn(
-                                                    "text-lg font-bold",
-                                                    (analysis.risk.ip_switch_analysis.dual_stack_switches ?? 0) > 0 && "text-blue-600 dark:text-blue-400"
-                                                )}>
-                                                    {analysis.risk.ip_switch_analysis.dual_stack_switches ?? 0}
-                                                </div>
-                                                <div className="text-xs text-muted-foreground">双栈切换</div>
-                                            </div>
-                                            <div className={cn(
-                                                "rounded-lg border p-2.5 text-center",
-                                                analysis.risk.ip_switch_analysis.rapid_switch_count >= 3
-                                                    ? "bg-red-50 border-red-200 dark:bg-red-900/20 dark:border-red-800"
-                                                    : "bg-muted/30"
-                                            )}>
-                                                <div className={cn(
-                                                    "text-lg font-bold",
-                                                    analysis.risk.ip_switch_analysis.rapid_switch_count >= 3 && "text-red-600 dark:text-red-400"
-                                                )}>
-                                                    {analysis.risk.ip_switch_analysis.rapid_switch_count}
-                                                </div>
-                                                <div className="text-xs text-muted-foreground">快速切换</div>
-                                            </div>
-                                            <div className={cn(
-                                                "rounded-lg border p-2.5 text-center",
-                                                analysis.risk.ip_switch_analysis.avg_ip_duration < 30 && (analysis.risk.ip_switch_analysis.real_switch_count ?? analysis.risk.ip_switch_analysis.switch_count) >= 3
-                                                    ? "bg-red-50 border-red-200 dark:bg-red-900/20 dark:border-red-800"
-                                                    : "bg-muted/30"
-                                            )}>
-                                                <div className={cn(
-                                                    "text-lg font-bold",
-                                                    analysis.risk.ip_switch_analysis.avg_ip_duration < 30 && (analysis.risk.ip_switch_analysis.real_switch_count ?? analysis.risk.ip_switch_analysis.switch_count) >= 3 && "text-red-600 dark:text-red-400"
-                                                )}>
-                                                    {analysis.risk.ip_switch_analysis.avg_ip_duration}s
-                                                </div>
-                                                <div className="text-xs text-muted-foreground">平均停留</div>
-                                            </div>
+                                        }
+                                    >
+                                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                                            <MiniStat label="真实切换" value={ipSwitch.real_switch_count ?? ipSwitch.switch_count} />
+                                            <MiniStat label="双栈切换" value={ipSwitch.dual_stack_switches ?? 0} tone={(ipSwitch.dual_stack_switches ?? 0) > 0 ? 'info' : 'default'} />
+                                            <MiniStat label="快速切换" value={ipSwitch.rapid_switch_count} tone={ipSwitch.rapid_switch_count >= 3 ? 'danger' : 'default'} hint="间隔 ≤ 60 秒的切换" />
+                                            <MiniStat
+                                                label="平均停留"
+                                                value={formatSeconds(ipSwitch.avg_ip_duration)}
+                                                tone={ipSwitch.avg_ip_duration < 30 && (ipSwitch.real_switch_count ?? ipSwitch.switch_count) >= 3 ? 'danger' : 'default'}
+                                            />
                                         </div>
 
-                                        {/* 切换记录 */}
-                                        {analysis.risk.ip_switch_analysis.switch_details.length > 0 && (
-                                            <div className="space-y-2">
-                                                <div className="flex items-center justify-between">
-                                                    <div className="text-xs font-semibold text-muted-foreground">最近切换记录:</div>
-                                                    <div className="text-xs text-muted-foreground italic flex items-center gap-1">
-                                                        <AlertTriangle className="w-3 h-3" /> 蓝=双栈 · 绿=同城 · 红=跨城/异常
-                                                    </div>
-                                                </div>
-                                                <div className="rounded-lg border overflow-hidden shadow-sm">
-                                                    <div className="bg-muted/30 px-3 py-2 flex text-xs uppercase tracking-wider font-bold text-muted-foreground border-b border-border/60">
-                                                        <div className="w-[120px]">切换时间</div>
-                                                        <div className="flex-1 px-2 text-center">源 IP / 城市</div>
-                                                        <div className="w-8"></div>
-                                                        <div className="flex-1 px-2 text-center">目标 IP / 城市</div>
-                                                        <div className="w-28 text-right">间隔 / 类型</div>
-                                                    </div>
-                                                    <div className="max-h-[220px] overflow-y-auto overflow-x-hidden bg-background">
-                                                        {analysis.risk.ip_switch_analysis.switch_details.slice(-12).reverse().map((detail, idx) => (
-                                                            <div
-                                                                key={idx}
-                                                                className={cn(
-                                                                    "flex items-center px-3 py-2.5 text-xs border-b last:border-b-0 hover:bg-muted/5 transition-colors group",
-                                                                    detail.is_dual_stack
-                                                                        ? "bg-blue-50/40 dark:bg-blue-900/10"
-                                                                        : detail.is_geo_jump
-                                                                            ? "bg-red-50/40 dark:bg-red-900/10"
-                                                                            : detail.is_same_city
-                                                                                ? "bg-emerald-50/40 dark:bg-emerald-900/10"
-                                                                                : detail.interval <= 60
-                                                                                    ? "bg-red-50/40 dark:bg-red-900/10"
-                                                                                    : "bg-background"
-                                                                )}
-                                                            >
-                                                                <div className="w-[120px] text-muted-foreground font-mono tabular-nums">
-                                                                    {formatTime(detail.time)}
-                                                                </div>
-                                                                <div className="flex-1 px-2 flex flex-col items-center gap-0.5 min-w-0">
-                                                                    <div className="flex items-center gap-1">
-                                                                        <code className="px-1.5 py-0.5 rounded bg-muted/50 border border-border/80 font-mono text-xs text-foreground inline-block whitespace-nowrap">
-                                                                            {detail.from_ip}
-                                                                        </code>
-                                                                        {isCloudflareIp(detail.from_ip) && (
-                                                                            <span className="bg-orange-100 text-orange-700 border border-orange-200 px-1 py-0 text-[9px] font-bold rounded">CF</span>
-                                                                        )}
-                                                                        {detail.from_version && (
-                                                                            <span className={cn(
-                                                                                "text-[10px] px-1 py-0.5 rounded",
-                                                                                detail.from_version === 'v6' ? "bg-purple-100 text-purple-600 dark:bg-purple-900/30 dark:text-purple-400" : "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400"
-                                                                            )}>
-                                                                                {detail.from_version}
-                                                                            </span>
-                                                                        )}
+                                        {ipSwitch.switch_details.length > 0 && (
+                                            <div className="mt-3 max-h-[260px] overflow-y-auto rounded-lg border border-border/70">
+                                                {ipSwitch.switch_details.slice(-12).reverse().map((detail, idx) => {
+                                                    const kind = detail.is_dual_stack ? 'dual' : detail.is_geo_jump ? 'jump' : detail.is_same_city ? 'same' : detail.interval <= 60 ? 'rapid' : 'normal'
+                                                    const accent = {
+                                                        dual: 'before:bg-sky-500',
+                                                        jump: 'before:bg-rose-500',
+                                                        same: 'before:bg-emerald-500',
+                                                        rapid: 'before:bg-rose-500',
+                                                        normal: 'before:bg-border',
+                                                    }[kind]
+                                                    return (
+                                                        <div
+                                                            key={idx}
+                                                            className={cn(
+                                                                'relative flex items-center gap-2 border-b border-border/60 py-2 pl-4 pr-3 text-xs last:border-b-0 hover:bg-muted/40',
+                                                                'before:absolute before:inset-y-1.5 before:left-1.5 before:w-0.5 before:rounded-full',
+                                                                accent
+                                                            )}
+                                                        >
+                                                            <div className="w-[104px] shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">{formatTime(detail.time)}</div>
+                                                            <div className="flex min-w-0 flex-1 items-center gap-2">
+                                                                <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+                                                                    <div className="flex max-w-full items-center gap-1">
+                                                                        <code className="truncate font-mono text-[11px] text-foreground">{detail.from_ip}</code>
+                                                                        {isCloudflareIp(detail.from_ip) && <CfTag />}
+                                                                        <IpVersionTag version={detail.from_version} />
                                                                     </div>
-                                                                    {detail.from_city && (
-                                                                        <span className="text-[10px] text-muted-foreground truncate max-w-full">{detail.from_city}</span>
-                                                                    )}
+                                                                    {detail.from_city && <span className="max-w-full truncate text-[10px] text-muted-foreground">{detail.from_city}</span>}
                                                                 </div>
-                                                                <div className="w-8 flex justify-center">
-                                                                    <span className={cn(
-                                                                        "transition-colors",
-                                                                        detail.is_dual_stack ? "text-blue-400" : "text-muted-foreground/50 group-hover:text-primary"
-                                                                    )}>→</span>
-                                                                </div>
-                                                                <div className="flex-1 px-2 flex flex-col items-center gap-0.5 min-w-0">
-                                                                    <div className="flex items-center gap-1">
-                                                                        <code className="px-1.5 py-0.5 rounded bg-muted/50 border border-border/80 font-mono text-xs text-foreground inline-block whitespace-nowrap">
-                                                                            {detail.to_ip}
-                                                                        </code>
-                                                                        {isCloudflareIp(detail.to_ip) && (
-                                                                            <span className="bg-orange-100 text-orange-700 border border-orange-200 px-1 py-0 text-[9px] font-bold rounded">CF</span>
-                                                                        )}
-                                                                        {detail.to_version && (
-                                                                            <span className={cn(
-                                                                                "text-[10px] px-1 py-0.5 rounded",
-                                                                                detail.to_version === 'v6' ? "bg-purple-100 text-purple-600 dark:bg-purple-900/30 dark:text-purple-400" : "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400"
-                                                                            )}>
-                                                                                {detail.to_version}
-                                                                            </span>
-                                                                        )}
+                                                                <ArrowRight className={cn('h-3.5 w-3.5 shrink-0', kind === 'dual' ? 'text-sky-500' : kind === 'jump' || kind === 'rapid' ? 'text-rose-500' : 'text-muted-foreground/50')} />
+                                                                <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+                                                                    <div className="flex max-w-full items-center gap-1">
+                                                                        <code className="truncate font-mono text-[11px] text-foreground">{detail.to_ip}</code>
+                                                                        {isCloudflareIp(detail.to_ip) && <CfTag />}
+                                                                        <IpVersionTag version={detail.to_version} />
                                                                     </div>
-                                                                    {detail.to_city && (
-                                                                        <span className="text-[10px] text-muted-foreground truncate max-w-full">{detail.to_city}</span>
-                                                                    )}
-                                                                </div>
-                                                                <div className="w-28 text-right flex flex-col items-end gap-0.5">
-                                                                    {detail.is_dual_stack ? (
-                                                                        <Badge
-                                                                            variant="outline"
-                                                                            className="px-2 py-0.5 h-6 text-xs font-mono bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/20 dark:text-blue-400"
-                                                                        >
-                                                                            <span className="mr-1">⇄</span>
-                                                                            双栈
-                                                                        </Badge>
-                                                                    ) : detail.is_geo_jump ? (
-                                                                        <Badge variant="destructive" className="px-2 py-0.5 h-6 text-xs font-mono">
-                                                                            <AlertTriangle className="w-3 h-3 mr-1" />
-                                                                            跨城 {detail.interval}s
-                                                                        </Badge>
-                                                                    ) : detail.is_same_city ? (
-                                                                        <Badge
-                                                                            variant="outline"
-                                                                            className="px-2 py-0.5 h-6 text-xs font-mono bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-900/20 dark:text-emerald-400"
-                                                                        >
-                                                                            同城 {detail.interval}s
-                                                                        </Badge>
-                                                                    ) : (
-                                                                        <Badge
-                                                                            variant={detail.interval <= 60 ? "destructive" : "outline"}
-                                                                            className={cn(
-                                                                                "px-2 py-0.5 h-6 text-xs font-mono",
-                                                                                detail.interval > 60 && "bg-green-50 text-green-700 border-green-200 dark:bg-green-900/20 dark:text-green-400"
-                                                                            )}
-                                                                        >
-                                                                            {detail.interval <= 60 ? <AlertTriangle className="w-3 h-3 mr-1" /> : <Clock className="w-3 h-3 mr-1" />}
-                                                                            {detail.interval}s
-                                                                        </Badge>
-                                                                    )}
+                                                                    {detail.to_city && <span className="max-w-full truncate text-[10px] text-muted-foreground">{detail.to_city}</span>}
                                                                 </div>
                                                             </div>
-                                                        ))}
-                                                    </div>
-                                                </div>
+                                                            <div className="w-[84px] shrink-0 text-right">
+                                                                <span className={cn(
+                                                                    'inline-flex items-center gap-1 rounded-full border px-1.5 py-px text-[10px] font-medium tabular-nums',
+                                                                    kind === 'dual' && 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300',
+                                                                    (kind === 'jump' || kind === 'rapid') && 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300',
+                                                                    kind === 'same' && 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+                                                                    kind === 'normal' && 'border-border bg-muted/50 text-muted-foreground'
+                                                                )}>
+                                                                    {kind === 'dual' ? '⇄ 双栈'
+                                                                        : kind === 'jump' ? <><AlertTriangle className="h-2.5 w-2.5" />跨城 {formatSeconds(detail.interval)}</>
+                                                                            : kind === 'same' ? `同城 ${formatSeconds(detail.interval)}`
+                                                                                : kind === 'rapid' ? <><Zap className="h-2.5 w-2.5" />{formatSeconds(detail.interval)}</>
+                                                                                    : <><Clock className="h-2.5 w-2.5" />{formatSeconds(detail.interval)}</>}
+                                                                </span>
+                                                            </div>
+                                                        </div>
+                                                    )
+                                                })}
                                             </div>
                                         )}
-                                    </div>
+                                    </Section>
                                 )}
 
                                 {/* 签到行为分析 */}
                                 {analysis.risk.checkin_analysis && analysis.risk.checkin_analysis.checkin_count > 0 && (
-                                    <div className="space-y-3">
-                                        <h4 className="text-sm font-semibold text-muted-foreground flex items-center gap-2">
-                                            签到行为分析
-                                            {analysis.risk.risk_flags.includes('CHECKIN_ANOMALY') && (
-                                                <Badge variant="destructive" className="text-xs px-1.5 py-0">异常</Badge>
-                                            )}
-                                        </h4>
+                                    <Section
+                                        icon={CalendarCheck}
+                                        title="签到行为"
+                                        badges={riskFlags.includes('CHECKIN_ANOMALY') && <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">异常</Badge>}
+                                    >
                                         <div className="grid grid-cols-3 gap-2">
-                                            <div className="rounded-lg border bg-muted/30 p-2.5 text-center">
-                                                <div className="text-lg font-bold">{analysis.risk.checkin_analysis.checkin_count}</div>
-                                                <div className="text-xs text-muted-foreground">签到次数</div>
-                                            </div>
-                                            <div className="rounded-lg border bg-muted/30 p-2.5 text-center">
-                                                <div className="text-lg font-bold">${(analysis.risk.checkin_analysis.total_quota_awarded / 500000).toFixed(2)}</div>
-                                                <div className="text-xs text-muted-foreground">签到获得额度</div>
-                                            </div>
-                                            <div className={cn(
-                                                "rounded-lg border p-2.5 text-center",
-                                                analysis.risk.risk_flags.includes('CHECKIN_ANOMALY')
-                                                    ? "bg-red-50 border-red-200 dark:bg-red-900/20 dark:border-red-800"
-                                                    : "bg-muted/30"
-                                            )}>
-                                                <div className={cn(
-                                                    "text-lg font-bold",
-                                                    analysis.risk.risk_flags.includes('CHECKIN_ANOMALY') && "text-red-600 dark:text-red-400"
-                                                )}>
-                                                    {analysis.risk.checkin_analysis.requests_per_checkin.toFixed(1)}
-                                                </div>
-                                                <div className="text-xs text-muted-foreground">次请求/签到</div>
-                                            </div>
+                                            <MiniStat label="签到次数" value={analysis.risk.checkin_analysis.checkin_count} />
+                                            <MiniStat label="签到获得额度" value={`$${(analysis.risk.checkin_analysis.total_quota_awarded / 500000).toFixed(2)}`} />
+                                            <MiniStat
+                                                label="请求 / 签到"
+                                                value={analysis.risk.checkin_analysis.requests_per_checkin.toFixed(1)}
+                                                tone={riskFlags.includes('CHECKIN_ANOMALY') ? 'danger' : 'default'}
+                                            />
                                         </div>
-                                    </div>
+                                    </Section>
                                 )}
 
                                 {/* 登录会话与设备追踪 (NewAPI v1.0 user_sessions) */}
                                 {analysis.user_sessions?.supported && analysis.user_sessions.items.length > 0 && (
-                                    <div className="space-y-2.5">
-                                        <div className="flex items-center justify-between">
-                                            <h4 className="text-sm font-semibold text-muted-foreground flex items-center gap-2">
-                                                登录会话与设备 ({analysis.user_sessions.items.length})
-                                                <Badge variant="secondary" className="text-[10px] font-mono">
-                                                    {analysis.user_sessions.active_count} 活跃 · {analysis.user_sessions.unique_ips} IP
-                                                </Badge>
-                                            </h4>
+                                    <Section
+                                        icon={MonitorSmartphone}
+                                        title={`登录会话与设备 (${analysis.user_sessions.items.length})`}
+                                        badges={
+                                            <span className="text-[11px] font-normal text-muted-foreground">
+                                                {analysis.user_sessions.active_count} 活跃 · {analysis.user_sessions.unique_ips} IP
+                                            </span>
+                                        }
+                                    >
+                                        <div className="divide-y divide-border/60 overflow-hidden rounded-lg border border-border/70">
+                                            {analysis.user_sessions.items.slice(0, 8).map((sess, sIdx) => (
+                                                <div key={`${sess.sid_short}-${sIdx}`} className="flex items-center gap-3 px-3 py-2 text-xs hover:bg-muted/40">
+                                                    <MonitorSmartphone className="h-4 w-4 shrink-0 text-muted-foreground" />
+                                                    <div className="min-w-0 flex-1" title={sess.user_agent || ''}>
+                                                        <div className="flex items-center gap-1.5">
+                                                            <span className="truncate font-medium">{sess.device_summary}</span>
+                                                            <span className="font-mono text-[10px] text-muted-foreground">#{sess.sid_short}</span>
+                                                            {sess.login_method && <span className="rounded bg-muted px-1 text-[10px] text-muted-foreground">{sess.login_method}</span>}
+                                                        </div>
+                                                        <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+                                                            {sess.ip || '-'}{sess.geo_label && <span className="font-sans"> · {sess.geo_label}</span>}
+                                                        </div>
+                                                    </div>
+                                                    <div className="flex shrink-0 flex-col items-end gap-0.5">
+                                                        {sess.status === 'active' ? (
+                                                            <Badge variant="success" className="px-1.5 py-0 text-[10px]">活跃</Badge>
+                                                        ) : sess.status === 'revoked' ? (
+                                                            <Badge variant="destructive" className="px-1.5 py-0 text-[10px]" title={sess.revoked_reason || ''}>吊销</Badge>
+                                                        ) : (
+                                                            <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">过期</Badge>
+                                                        )}
+                                                        <span className="text-[10px] tabular-nums text-muted-foreground">{formatTime(sess.last_active_at || sess.created_at)}</span>
+                                                    </div>
+                                                </div>
+                                            ))}
                                         </div>
-                                        <div className="rounded-lg border border-border overflow-hidden">
-                                            <Table>
-                                                <TableHeader>
-                                                    <TableRow className="h-8 bg-muted/40 hover:bg-muted/40">
-                                                        <TableHead className="h-8 text-xs">设备 / 客户端</TableHead>
-                                                        <TableHead className="h-8 text-xs">方式</TableHead>
-                                                        <TableHead className="h-8 text-xs">登录 IP / 位置</TableHead>
-                                                        <TableHead className="h-8 text-xs">状态</TableHead>
-                                                        <TableHead className="h-8 text-xs text-right">最近活跃</TableHead>
-                                                    </TableRow>
-                                                </TableHeader>
-                                                <TableBody>
-                                                    {analysis.user_sessions.items.slice(0, 8).map((sess, sIdx) => (
-                                                        <TableRow key={`${sess.sid_short}-${sIdx}`} className="h-8">
-                                                            <TableCell className="py-1.5 text-xs font-medium" title={sess.user_agent || ''}>
-                                                                <span>{sess.device_summary}</span>
-                                                                <span className="ml-1.5 text-[10px] font-mono text-muted-foreground">
-                                                                    #{sess.sid_short}
-                                                                </span>
-                                                            </TableCell>
-                                                            <TableCell className="py-1.5 text-xs font-mono text-muted-foreground">
-                                                                {sess.login_method || '-'}
-                                                            </TableCell>
-                                                            <TableCell className="py-1.5 text-xs font-mono">
-                                                                <span>{sess.ip || '-'}</span>
-                                                                {sess.geo_label && (
-                                                                    <span className="block text-[10px] font-sans text-muted-foreground">
-                                                                        {sess.geo_label}
-                                                                    </span>
-                                                                )}
-                                                            </TableCell>
-                                                            <TableCell className="py-1.5 text-xs">
-                                                                {sess.status === 'active' ? (
-                                                                    <Badge variant="success" className="text-[10px] px-1.5 py-0">活跃</Badge>
-                                                                ) : sess.status === 'revoked' ? (
-                                                                    <Badge variant="destructive" className="text-[10px] px-1.5 py-0" title={sess.revoked_reason || ''}>吊销</Badge>
-                                                                ) : (
-                                                                    <Badge variant="secondary" className="text-[10px] px-1.5 py-0">过期</Badge>
-                                                                )}
-                                                            </TableCell>
-                                                            <TableCell className="py-1.5 text-xs text-right text-muted-foreground tabular-nums whitespace-nowrap">
-                                                                {formatTime(sess.last_active_at || sess.created_at)}
-                                                            </TableCell>
-                                                        </TableRow>
-                                                    ))}
-                                                </TableBody>
-                                            </Table>
-                                        </div>
-                                    </div>
+                                    </Section>
                                 )}
 
-                                {/* Recent Logs */}
+                                {/* 最近轨迹 */}
                                 {showRecentLogs && analysis.recent_logs && analysis.recent_logs.length > 0 && (
-                                    <div className="space-y-3">
-                                        <h4 className="text-sm font-semibold text-muted-foreground">最近轨迹 (Latest 10)</h4>
-                                        <div className="rounded-lg border overflow-hidden">
-                                            <Table>
-                                                <TableHeader>
-                                                    <TableRow className="h-8 bg-muted/50 hover:bg-muted/50">
-                                                        <TableHead className="h-8 text-xs w-[140px]">时间</TableHead>
-                                                        <TableHead className="h-8 text-xs w-[60px]">状态</TableHead>
-                                                        <TableHead className="h-8 text-xs">模型</TableHead>
-                                                        <TableHead className="h-8 text-xs text-right">耗时</TableHead>
-                                                        <TableHead className="h-8 text-xs text-right w-[120px]">IP</TableHead>
-                                                    </TableRow>
-                                                </TableHeader>
-                                                <TableBody>
-                                                    {analysis.recent_logs.slice(0, 10).map((l) => (
-                                                        <TableRow key={l.id} className="h-8 hover:bg-muted/30">
-                                                            <TableCell className="py-1.5 text-xs text-muted-foreground whitespace-nowrap tabular-nums">{formatTime(l.created_at)}</TableCell>
-                                                            <TableCell className="py-1.5 text-xs">
-                                                                {l.type === 5 ? <span className="text-red-500 font-medium">失败</span> : <span className="text-green-500">成功</span>}
-                                                            </TableCell>
-                                                            <TableCell className="py-1.5 text-xs font-medium truncate max-w-[160px]" title={l.upstream_request_id ? `${l.model_name} · UpstreamReq: ${l.upstream_request_id}` : l.model_name}>
-                                                                <span>{l.model_name}</span>
-                                                                {l.upstream_request_id && (
-                                                                    <span className="block text-[10px] font-mono text-muted-foreground truncate">
-                                                                        req: {l.upstream_request_id}
+                                    <Section icon={History} title="最近轨迹" badges={<span className="text-[11px] font-normal text-muted-foreground">最新 {Math.min(10, analysis.recent_logs.length)} 条</span>}>
+                                        <div className="overflow-hidden rounded-lg border border-border/70">
+                                            <table className="w-full text-xs">
+                                                <thead>
+                                                    <tr className="bg-muted/50 text-[11px] text-muted-foreground">
+                                                        <th className="px-3 py-2 text-left font-medium">时间</th>
+                                                        <th className="px-2 py-2 text-left font-medium">模型</th>
+                                                        <th className="px-2 py-2 text-right font-medium">Tokens</th>
+                                                        <th className="px-2 py-2 text-right font-medium">耗时</th>
+                                                        <th className="px-3 py-2 text-right font-medium">IP</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-border/60">
+                                                    {analysis.recent_logs.slice(0, 10).map((l) => {
+                                                        const failed = l.type === 5
+                                                        return (
+                                                            <tr key={l.id} className="hover:bg-muted/40">
+                                                                <td className="whitespace-nowrap px-3 py-2">
+                                                                    <span className="flex items-center gap-1.5 tabular-nums text-muted-foreground">
+                                                                        <span
+                                                                            className={cn('h-1.5 w-1.5 shrink-0 rounded-full', failed ? 'bg-rose-500' : 'bg-emerald-500')}
+                                                                            title={failed ? '失败' : '成功'}
+                                                                        />
+                                                                        {formatTime(l.created_at)}
                                                                     </span>
-                                                                )}
-                                                            </TableCell>
-                                                            <TableCell className="py-1.5 text-xs text-right text-muted-foreground tabular-nums">{l.use_time}ms</TableCell>
-                                                            <TableCell className="py-1.5 text-xs text-right text-muted-foreground font-mono">{l.ip}</TableCell>
-                                                        </TableRow>
-                                                    ))}
-                                                </TableBody>
-                                            </Table>
+                                                                </td>
+                                                                <td className="max-w-[200px] px-2 py-2" title={l.upstream_request_id ? `${l.model_name} · UpstreamReq: ${l.upstream_request_id}` : l.model_name}>
+                                                                    <div className="flex items-center gap-1.5">
+                                                                        <span className="truncate font-medium">{l.model_name || '-'}</span>
+                                                                        {failed && <span className="shrink-0 rounded bg-rose-500/10 px-1 text-[10px] text-rose-600 dark:text-rose-400">失败</span>}
+                                                                    </div>
+                                                                    {(l.token_name || l.channel_name) && (
+                                                                        <div className="truncate text-[10px] text-muted-foreground">
+                                                                            {[l.token_name && `令牌 ${l.token_name}`, l.channel_name].filter(Boolean).join(' · ')}
+                                                                        </div>
+                                                                    )}
+                                                                </td>
+                                                                <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-muted-foreground" title={`输入 ${l.prompt_tokens} / 输出 ${l.completion_tokens}`}>
+                                                                    {formatCompact(l.prompt_tokens)}<span className="text-muted-foreground/50"> / </span>{formatCompact(l.completion_tokens)}
+                                                                </td>
+                                                                <td className={cn('whitespace-nowrap px-2 py-2 text-right tabular-nums', l.use_time >= 60 ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground')}>
+                                                                    {formatSeconds(l.use_time)}
+                                                                </td>
+                                                                <td className="whitespace-nowrap px-3 py-2 text-right">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => l.ip && handleCopy(l.ip, 'IP')}
+                                                                        className="font-mono text-muted-foreground hover:text-foreground"
+                                                                        title={l.ip ? '点击复制 IP' : undefined}
+                                                                    >
+                                                                        {l.ip || '-'}
+                                                                    </button>
+                                                                </td>
+                                                            </tr>
+                                                        )
+                                                    })}
+                                                </tbody>
+                                            </table>
                                         </div>
-                                    </div>
+                                    </Section>
                                 )}
 
                                 {/* Extra content (e.g. invited users in UserManagement) */}
                                 {renderExtra?.(analysis)}
                             </div>
                         ) : (
-                            <div className="h-full flex items-center justify-center text-muted-foreground">
+                            <div className="flex h-64 flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
                                 暂无分析数据
+                                <Button variant="outline" size="sm" onClick={() => fetchUserAnalysis()} className="h-8 gap-1.5 text-xs">
+                                    <RefreshCw className="h-3.5 w-3.5" />重新加载
+                                </Button>
                             </div>
                         )}
                     </div>
 
-                    {/* ── Footer: Status + Actions ── */}
-                    <div className="px-5 py-3.5 border-t border-border bg-card flex-shrink-0">
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                                <span>状态</span>
-                                {analysis ? (
-                                    analysis.user.status === 2 ? (
-                                        <Badge variant="destructive">已禁用</Badge>
-                                    ) : (
-                                        <Badge variant="success">正常</Badge>
-                                    )
-                                ) : (
-                                    <span>-</span>
-                                )}
+                    {/* ── Footer: Actions ── */}
+                    <div className="flex-shrink-0 border-t border-border bg-card px-5 py-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="text-[11px] text-muted-foreground">
+                                {analysis?.user.in_whitelist
+                                    ? '该用户在白名单中，自动风控不会处置'
+                                    : isBanned ? '该用户当前处于禁用状态' : '处置操作会记录到操作审计'}
                             </div>
-                            <div className="flex items-center gap-2 flex-wrap">
-                                <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={mutating}>关闭</Button>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)} disabled={mutating}>关闭</Button>
                                 {analysis?.user.in_whitelist ? (
                                     <Button
                                         variant="outline"
@@ -987,7 +1181,7 @@ export function UserAnalysisDialog({
                                         onClick={() => { if (!analysis) return; removeFromWhitelist(analysis.user.id) }}
                                         disabled={mutating || analysisLoading}
                                     >
-                                        <ShieldX className="h-3.5 w-3.5 mr-1.5" />
+                                        <ShieldX className="mr-1.5 h-3.5 w-3.5" />
                                         移出白名单
                                     </Button>
                                 ) : (
@@ -995,13 +1189,13 @@ export function UserAnalysisDialog({
                                         variant="outline"
                                         size="sm"
                                         onClick={() => { if (!analysis) return; addToWhitelist(analysis.user.id) }}
-                                        disabled={mutating || analysisLoading}
+                                        disabled={mutating || analysisLoading || !analysis}
                                     >
-                                        <ShieldCheck className="h-3.5 w-3.5 mr-1.5" />
+                                        <ShieldCheck className="mr-1.5 h-3.5 w-3.5" />
                                         加白名单
                                     </Button>
                                 )}
-                                {analysis?.user.status === 2 ? (
+                                {isBanned ? (
                                     <Button
                                         size="sm"
                                         onClick={() => {
@@ -1015,7 +1209,7 @@ export function UserAnalysisDialog({
                                         disabled={mutating || analysisLoading}
                                         className="bg-emerald-600 text-white hover:bg-emerald-700"
                                     >
-                                        <ShieldCheck className="h-3.5 w-3.5 mr-1.5" />
+                                        <ShieldCheck className="mr-1.5 h-3.5 w-3.5" />
                                         解除封禁
                                     </Button>
                                 ) : (
@@ -1030,9 +1224,9 @@ export function UserAnalysisDialog({
                                                 reason: '', disableTokens: true, enableTokens: false,
                                             })
                                         }}
-                                        disabled={mutating || analysisLoading}
+                                        disabled={mutating || analysisLoading || !analysis}
                                     >
-                                        <ShieldBan className="h-3.5 w-3.5 mr-1.5" />
+                                        <ShieldBan className="mr-1.5 h-3.5 w-3.5" />
                                         立即封禁
                                     </Button>
                                 )}

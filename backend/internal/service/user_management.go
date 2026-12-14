@@ -821,7 +821,7 @@ func (s *UserManagementService) GetInvitedUsers(userID int64, page, pageSize int
 		groupCol = `"group"`
 	}
 	query := s.db.RebindQuery(fmt.Sprintf(`
-		SELECT id, username, display_name, email, status,
+		SELECT id AS user_id, username, display_name, email, status,
 			quota, used_quota, request_count, %s, role
 		FROM users
 		WHERE inviter_id = ? AND deleted_at IS NULL
