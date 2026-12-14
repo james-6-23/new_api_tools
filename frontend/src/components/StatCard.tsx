@@ -153,6 +153,11 @@ export function StatCard({
             >
               {formattedValue}
             </div>
+            {subValue && (
+              <p className="text-[11px] text-muted-foreground truncate tabular-nums" title={subValue}>
+                {subValue}
+              </p>
+            )}
           </div>
           <div className={cn('h-9 w-9 rounded-xl border flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105', tone.iconBox)}>
             <Icon className="w-4 h-4" />

@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -127,19 +128,7 @@ func (s *ChannelMonitorService) GetAbilityMatrix() (map[string]interface{}, erro
 		}
 		channelsByModel[model][toInt64(row["channel_id"])] = true
 	}
-	singlePoint := make([]map[string]interface{}, 0)
-	for _, row := range rows {
-		model := fmt.Sprintf("%v", row["model"])
-		enabled := fmt.Sprintf("%v", row["enabled"])
-		if (enabled == "true" || enabled == "1") && len(channelsByModel[model]) == 1 {
-			singlePoint = append(singlePoint, map[string]interface{}{
-				"model":        model,
-				"channel_id":   row["channel_id"],
-				"channel_name": row["channel_name"],
-				"group":        row["ability_group"],
-			})
-		}
-	}
+	singlePoint := buildSinglePointModels(rows, channelsByModel)
 
 	if rows == nil {
 		rows = []map[string]interface{}{}
@@ -148,6 +137,73 @@ func (s *ChannelMonitorService) GetAbilityMatrix() (map[string]interface{}, erro
 		"abilities":           rows,
 		"single_point_models": singlePoint,
 	}, nil
+}
+
+// buildSinglePointModels 把 abilities 行（每个 分组×模型×渠道 一行）聚合为
+// 每个单点模型一条记录，并列出该模型在唯一支撑渠道上所属的全部分组，
+// 避免同一 模型→渠道 因多分组而重复出现。结果按渠道名、模型名排序。
+func buildSinglePointModels(rows []map[string]interface{}, channelsByModel map[string]map[int64]bool) []map[string]interface{} {
+	type entry struct {
+		model       string
+		channelID   int64
+		channelName string
+		groups      map[string]bool
+	}
+	byModel := make(map[string]*entry)
+	for _, row := range rows {
+		enabled := fmt.Sprintf("%v", row["enabled"])
+		if enabled != "true" && enabled != "1" {
+			continue
+		}
+		model := fmt.Sprintf("%v", row["model"])
+		if len(channelsByModel[model]) != 1 {
+			continue
+		}
+		e := byModel[model]
+		if e == nil {
+			name := ""
+			if row["channel_name"] != nil {
+				name = fmt.Sprintf("%v", row["channel_name"])
+			}
+			e = &entry{model: model, channelID: toInt64(row["channel_id"]), channelName: name, groups: make(map[string]bool)}
+			byModel[model] = e
+		}
+		if g := row["ability_group"]; g != nil {
+			if gs := fmt.Sprintf("%v", g); gs != "" {
+				e.groups[gs] = true
+			}
+		}
+	}
+
+	entries := make([]*entry, 0, len(byModel))
+	for _, e := range byModel {
+		entries = append(entries, e)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].channelName != entries[j].channelName {
+			return entries[i].channelName < entries[j].channelName
+		}
+		if entries[i].channelID != entries[j].channelID {
+			return entries[i].channelID < entries[j].channelID
+		}
+		return entries[i].model < entries[j].model
+	})
+
+	result := make([]map[string]interface{}, 0, len(entries))
+	for _, e := range entries {
+		groups := make([]string, 0, len(e.groups))
+		for g := range e.groups {
+			groups = append(groups, g)
+		}
+		sort.Strings(groups)
+		result = append(result, map[string]interface{}{
+			"model":        e.model,
+			"channel_id":   e.channelID,
+			"channel_name": e.channelName,
+			"groups":       groups,
+		})
+	}
+	return result
 }
 
 // GetModelHealth 按模型统计窗口期内错误率/空回复率/耗时分布

@@ -12,6 +12,8 @@ import {
   Search,
   Box,
   X,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card'
 import { Button } from './ui/button'
@@ -87,8 +89,20 @@ interface SinglePointModel {
   model: string
   channel_id: number
   channel_name: string
-  group: string
+  /** 该模型在唯一支撑渠道上覆盖的分组（后端已按模型去重） */
+  groups?: string[]
+  /** 旧版后端字段：每个分组一行 */
+  group?: string
 }
+
+interface SinglePointChannel {
+  channel_id: number
+  channel_name: string
+  groups: string[]
+  models: { model: string; groups: string[] }[]
+}
+
+const SPOF_COLLAPSED_CHANNELS = 6
 
 type ChannelSortKey = 'default' | 'requests_desc' | 'err_rate_desc' | 'balance_asc'
 
@@ -128,6 +142,7 @@ export function ChannelMonitor() {
   const [channelStatusFilter, setChannelStatusFilter] = useState<'all' | 'active' | 'disabled'>('all')
   const [channelSort, setChannelSort] = useState<ChannelSortKey>('default')
   const [errorCategoryFilter, setErrorCategoryFilter] = useState<string>('all')
+  const [spofExpanded, setSpofExpanded] = useState(false)
 
   const apiUrl = import.meta.env.VITE_API_URL || ''
   const getAuthHeaders = useCallback(
@@ -218,6 +233,44 @@ export function ChannelMonitor() {
       errRate: reqs > 0 ? (errs / reqs) * 100 : 0,
     }
   }, [channels, logStats])
+
+  // 单点模型按渠道聚合；同时兼容旧版后端“每个分组一行”的返回，按 模型+渠道 去重
+  const singlePointByChannel = useMemo<SinglePointChannel[]>(() => {
+    const byChannel = new Map<number, { name: string; models: Map<string, Set<string>> }>()
+    for (const m of singlePoint) {
+      const cid = Number(m.channel_id) || 0
+      let ch = byChannel.get(cid)
+      if (!ch) {
+        ch = { name: m.channel_name || '', models: new Map() }
+        byChannel.set(cid, ch)
+      }
+      let groups = ch.models.get(m.model)
+      if (!groups) {
+        groups = new Set()
+        ch.models.set(m.model, groups)
+      }
+      for (const g of m.groups ?? (m.group ? [m.group] : [])) {
+        if (g) groups.add(g)
+      }
+    }
+    return Array.from(byChannel.entries())
+      .map(([channel_id, ch]) => {
+        const union = new Set<string>()
+        const models = Array.from(ch.models.entries())
+          .map(([model, gs]) => {
+            gs.forEach((g) => union.add(g))
+            return { model, groups: Array.from(gs).sort() }
+          })
+          .sort((a, b) => a.model.localeCompare(b.model))
+        return { channel_id, channel_name: ch.name, groups: Array.from(union).sort(), models }
+      })
+      .sort((a, b) => b.models.length - a.models.length || a.channel_id - b.channel_id)
+  }, [singlePoint])
+
+  const singlePointModelCount = useMemo(
+    () => singlePointByChannel.reduce((n, c) => n + c.models.length, 0),
+    [singlePointByChannel]
+  )
 
   const errRateOf = useCallback(
     (id: number) => {
@@ -347,9 +400,9 @@ export function ChannelMonitor() {
             <Skeleton className="h-8 w-20" />
           </div>
         </div>
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-24" />
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
+          {Array.from({ length:  5 }).map((_, i) => (
+            <Skeleton key={i} className="h-[76px]" />
           ))}
         </div>
         <TableSkeleton rows={7} columns={8} />
@@ -363,7 +416,7 @@ export function ChannelMonitor() {
   )
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* ── Page Header ── */}
       <PageHeader
         title="渠道监控"
@@ -402,69 +455,171 @@ export function ChannelMonitor() {
         }
       />
 
-      {/* ── KPI Bento Row ── */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {/* ── KPI Row (compact) ── */}
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
         <StatCard
+          variant="compact"
           title="渠道总数"
           value={channels.length}
           subValue={totals.disabled > 0 ? `${totals.disabled} 个已禁用` : '全部在线'}
           icon={Server}
-          onClick={() => setChannelStatusFilter('all')}
+          color="indigo"
+          className={cn(channelStatusFilter === 'disabled' && 'border-foreground/40 bg-accent/30')}
+          onClick={() =>
+            setChannelStatusFilter((prev) => (prev === 'disabled' ? 'all' : 'disabled'))
+          }
         />
         <StatCard
+          variant="compact"
           title="启用渠道"
           value={totals.active}
           subValue={`${currentWindowLabel}请求 ${totals.reqs.toLocaleString('zh-CN')}`}
           icon={CheckCircle2}
           color={channels.length > 0 && totals.active === 0 ? 'red' : 'emerald'}
+          className={cn(channelStatusFilter === 'active' && 'border-foreground/40 bg-accent/30')}
           onClick={() =>
             setChannelStatusFilter((prev) => (prev === 'active' ? 'all' : 'active'))
           }
         />
         <StatCard
+          variant="compact"
           title="账户余额合计"
           value={`$${totals.balance.toFixed(2)}`}
           subValue="已上报余额渠道汇总"
           icon={Wallet}
+          color="sky"
         />
         <StatCard
+          variant="compact"
           title="窗口错误率"
           value={`${totals.errRate.toFixed(2)}%`}
           subValue={`异常 ${totals.errs.toLocaleString('zh-CN')} / 总计 ${totals.reqs.toLocaleString('zh-CN')}`}
           icon={Activity}
           color={totals.errRate > 5 ? 'red' : totals.errRate > 1 ? 'amber' : 'emerald'}
         />
+        <StatCard
+          variant="compact"
+          title="单点风险模型"
+          value={singlePointModelCount}
+          subValue={
+            singlePointModelCount > 0
+              ? `分布于 ${singlePointByChannel.length} 个渠道`
+              : '所有模型均有冗余渠道'
+          }
+          icon={AlertTriangle}
+          color={singlePointModelCount > 0 ? 'amber' : 'emerald'}
+          className="col-span-2 md:col-span-1"
+        />
       </div>
 
       {/* ── Single-Point Risk Callout ── */}
-      {singlePoint.length > 0 && (
-        <Card className="border-amber-500/30 bg-amber-500/5">
-          <CardHeader className="pb-2.5 flex-row items-center justify-between space-y-0">
-            <div className="flex items-center gap-2">
+      {singlePointByChannel.length > 0 && (
+        <Card className="overflow-hidden border-amber-500/30">
+          <CardHeader className="py-3 px-4 border-b border-amber-500/20 bg-amber-500/[0.06] flex-row items-center justify-between space-y-0 gap-3 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
               <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               <CardTitle className="text-sm font-semibold text-foreground">
                 单点故障风险模型
               </CardTitle>
               <Badge variant="warning" className="text-[11px] font-normal tabular-nums">
-                {singlePoint.length} 个模型仅单渠道支撑
+                {singlePointModelCount} 个模型仅由 1 个启用渠道支撑
               </Badge>
             </div>
+            <span className="text-[11px] text-muted-foreground">
+              该渠道故障时，下列模型在对应分组内将不可用
+            </span>
           </CardHeader>
-          <CardContent className="pt-0">
-            <div className="flex flex-wrap gap-1.5">
-              {singlePoint.map((m) => (
-                <span
-                  key={`${m.group}-${m.model}`}
-                  className="inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded-md border border-amber-500/20 bg-card"
-                  title={`分组: ${m.group} · 支撑渠道: ${m.channel_name || `#${m.channel_id}`}`}
-                >
-                  <code className="font-mono text-foreground">{m.model}</code>
-                  <span className="text-muted-foreground">
-                    → {m.channel_name || `#${m.channel_id}`}
-                  </span>
-                </span>
-              ))}
+          <CardContent className="p-3">
+            <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-2.5">
+              {(spofExpanded
+                ? singlePointByChannel
+                : singlePointByChannel.slice(0, SPOF_COLLAPSED_CHANNELS)
+              ).map((ch) => {
+                const label = ch.channel_name || `渠道 #${ch.channel_id}`
+                return (
+                  <div
+                    key={ch.channel_id}
+                    className="min-w-0 rounded-lg border border-border bg-card/70 p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setChannelSearch(ch.channel_name || String(ch.channel_id))}
+                        className="flex items-center gap-1.5 min-w-0 text-left group/ch"
+                        title="在下方渠道列表中定位该渠道"
+                      >
+                        <span className="text-sm font-medium text-foreground truncate group-hover/ch:underline">
+                          {label}
+                        </span>
+                        <span className="text-[11px] font-mono text-muted-foreground tabular-nums shrink-0">
+                          #{ch.channel_id}
+                        </span>
+                      </button>
+                      <span className="text-[11px] text-amber-700 dark:text-amber-300 tabular-nums shrink-0">
+                        {ch.models.length} 个模型
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1">
+                      {ch.models.map((m) => {
+                        const partial =
+                          m.groups.length > 0 && m.groups.length < ch.groups.length
+                        return (
+                          <span
+                            key={m.model}
+                            className="inline-flex items-center gap-1 max-w-full rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-1.5 py-0.5 text-[11px]"
+                            title={`分组: ${m.groups.join(', ') || '-'}`}
+                          >
+                            <code className="font-mono text-foreground truncate">{m.model}</code>
+                            {partial && (
+                              <span className="text-muted-foreground shrink-0">
+                                · {m.groups.join('/')}
+                              </span>
+                            )}
+                          </span>
+                        )
+                      })}
+                    </div>
+
+                    {ch.groups.length > 0 && (
+                      <div className="flex items-center gap-1 flex-wrap text-[11px] text-muted-foreground">
+                        <span>影响分组</span>
+                        {ch.groups.map((g) => (
+                          <span
+                            key={g}
+                            className="rounded border border-border bg-muted/50 px-1 font-mono"
+                          >
+                            {g}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
             </div>
+            {singlePointByChannel.length > SPOF_COLLAPSED_CHANNELS && (
+              <div className="pt-2.5 flex justify-center">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setSpofExpanded((v) => !v)}
+                  className="h-7 px-2.5 text-xs text-muted-foreground hover:text-foreground gap-1"
+                >
+                  {spofExpanded ? (
+                    <>
+                      <ChevronUp className="h-3.5 w-3.5" />
+                      收起
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="h-3.5 w-3.5" />
+                      展开全部 {singlePointByChannel.length} 个渠道
+                    </>
+                  )}
+                </Button>
+              </div>
+            )}
           </CardContent>
         </Card>
       )}
@@ -565,21 +720,22 @@ export function ChannelMonitor() {
             }
           />
         ) : (
-          <Table className="min-w-[1000px]">
+          <Table className="min-w-[860px]">
             <TableHeader>
               <TableRow>
-                <TableHead className="w-[56px]">ID</TableHead>
-                <TableHead>名称</TableHead>
-                <TableHead>状态</TableHead>
+                <TableHead>渠道</TableHead>
+                <TableHead className="w-[88px]">状态</TableHead>
                 <TableHead>分组</TableHead>
-                <TableHead className="text-right">优先级 / 权重</TableHead>
-                <TableHead className="text-right">余额</TableHead>
-                <TableHead className="text-right">测速延迟</TableHead>
-                <TableHead className="text-right">累计已用</TableHead>
-                <TableHead className="text-right">模型数</TableHead>
-                <TableHead className="text-right">窗口请求</TableHead>
-                <TableHead className="text-right">错误率</TableHead>
-                <TableHead className="text-right">平均耗时</TableHead>
+                <TableHead className="text-right whitespace-nowrap" title="优先级 / 权重">
+                  优先级 · 权重
+                </TableHead>
+                <TableHead className="text-right whitespace-nowrap">余额</TableHead>
+                <TableHead className="text-right whitespace-nowrap">测速延迟</TableHead>
+                <TableHead className="text-right whitespace-nowrap">累计已用</TableHead>
+                <TableHead className="text-right whitespace-nowrap" title={`${currentWindowLabel}请求量 / 成功请求平均耗时`}>
+                  窗口请求
+                </TableHead>
+                <TableHead className="text-right w-[110px]">错误率</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -587,38 +743,51 @@ export function ChannelMonitor() {
                 const stat = logStats.get(c.id)
                 const er = errRateOf(c.id)
                 const bal = Number(c.balance) || 0
+                const groups = (c.group || 'default')
+                  .split(',')
+                  .map((g) => g.trim())
+                  .filter(Boolean)
 
                 return (
                   <TableRow key={c.id}>
-                    <TableCell className="font-mono text-xs text-muted-foreground tabular-nums">
-                      #{c.id}
-                    </TableCell>
-                    <TableCell className="max-w-[190px]" title={c.name}>
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="font-medium text-xs sm:text-sm text-foreground truncate">
+                    <TableCell className="max-w-[240px]">
+                      <div className="min-w-0 space-y-0.5" title={c.name}>
+                        <div className="font-medium text-sm text-foreground truncate">
                           {c.name}
-                        </span>
-                        {c.tag && (
-                          <Badge
-                            variant="secondary"
-                            className="text-[10px] px-1.5 py-0 font-normal shrink-0"
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground min-w-0">
+                          <span className="font-mono tabular-nums shrink-0">#{c.id}</span>
+                          <span className="shrink-0">· {c.model_count} 个模型</span>
+                          {c.tag && (
+                            <span className="truncate" title={c.tag}>
+                              · {c.tag}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">{statusBadge(c.status)}</TableCell>
+                    <TableCell className="max-w-[200px]">
+                      <div className="flex items-center gap-1 whitespace-nowrap" title={groups.join(', ')}>
+                        {groups.slice(0, 2).map((g) => (
+                          <span
+                            key={g}
+                            className="rounded border border-border bg-muted/50 px-1 text-[11px] font-mono text-muted-foreground"
                           >
-                            {c.tag}
-                          </Badge>
+                            {g}
+                          </span>
+                        ))}
+                        {groups.length > 2 && (
+                          <span className="text-[11px] text-muted-foreground">
+                            +{groups.length - 2}
+                          </span>
                         )}
                       </div>
                     </TableCell>
-                    <TableCell>{statusBadge(c.status)}</TableCell>
-                    <TableCell
-                      className="text-xs font-mono text-muted-foreground max-w-[110px] truncate"
-                      title={c.group}
-                    >
-                      {c.group || 'default'}
+                    <TableCell className="text-right text-xs text-muted-foreground font-mono tabular-nums whitespace-nowrap">
+                      {c.priority} · {c.weight}
                     </TableCell>
-                    <TableCell className="text-right text-xs text-muted-foreground font-mono tabular-nums">
-                      {c.priority} / {c.weight}
-                    </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="text-right whitespace-nowrap">
                       <div className="flex flex-col items-end text-xs tabular-nums">
                         <span
                           className={cn(
@@ -660,37 +829,49 @@ export function ChannelMonitor() {
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="text-right text-xs font-mono tabular-nums">
+                    <TableCell className="text-right text-xs font-mono tabular-nums whitespace-nowrap">
                       {formatQuota(c.used_quota)}
                     </TableCell>
-                    <TableCell className="text-right text-xs font-mono tabular-nums text-muted-foreground">
-                      {c.model_count}
-                    </TableCell>
-                    <TableCell className="text-right text-xs font-mono tabular-nums">
-                      {stat ? Number(stat.total).toLocaleString('zh-CN') : '-'}
+                    <TableCell className="text-right whitespace-nowrap">
+                      <div className="flex flex-col items-end text-xs tabular-nums">
+                        <span className="font-mono text-foreground">
+                          {stat ? Number(stat.total).toLocaleString('zh-CN') : '-'}
+                        </span>
+                        {stat?.avg_use_time != null && (
+                          <span className="text-[10px] text-muted-foreground" title="成功请求平均耗时">
+                            均 {Number(stat.avg_use_time).toFixed(1)}s
+                          </span>
+                        )}
+                      </div>
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {er === null ? (
                         <span className="text-xs text-muted-foreground">-</span>
                       ) : (
-                        <span
-                          className={cn(
-                            'text-xs font-mono font-semibold',
-                            er > 5
-                              ? 'text-red-600 dark:text-red-400'
-                              : er > 1
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : 'text-emerald-600 dark:text-emerald-400'
-                          )}
-                        >
-                          {er.toFixed(1)}%
-                        </span>
+                        <div className="flex flex-col items-end gap-1">
+                          <span
+                            className={cn(
+                              'text-xs font-mono font-semibold',
+                              er > 5
+                                ? 'text-red-600 dark:text-red-400'
+                                : er > 1
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-emerald-600 dark:text-emerald-400'
+                            )}
+                          >
+                            {er.toFixed(1)}%
+                          </span>
+                          <div className="h-1 w-16 rounded-full bg-muted overflow-hidden">
+                            <div
+                              className={cn(
+                                'h-full rounded-full',
+                                er > 5 ? 'bg-red-500' : er > 1 ? 'bg-amber-500' : 'bg-emerald-500'
+                              )}
+                              style={{ width: `${Math.min(100, Math.max(er, er > 0 ? 4 : 0))}%` }}
+                            />
+                          </div>
+                        </div>
                       )}
-                    </TableCell>
-                    <TableCell className="text-right text-xs font-mono tabular-nums text-muted-foreground">
-                      {stat?.avg_use_time != null
-                        ? `${Number(stat.avg_use_time).toFixed(1)}s`
-                        : '-'}
                     </TableCell>
                   </TableRow>
                 )
@@ -909,7 +1090,7 @@ export function ChannelMonitor() {
             />
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-              <div className="lg:col-span-4 rounded-lg border border-border bg-muted/20 p-3">
+              <div className="lg:col-span-4 min-w-0 rounded-lg border border-border bg-muted/20 p-3">
                 <div className="text-xs font-medium text-muted-foreground mb-1">
                   错误类别分布
                 </div>
@@ -919,7 +1100,7 @@ export function ChannelMonitor() {
                 />
               </div>
 
-              <div className="lg:col-span-8">
+              <div className="lg:col-span-8 min-w-0">
                 <Table>
                   <TableHeader>
                     <TableRow>
