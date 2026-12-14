@@ -12,6 +12,22 @@ import (
 
 const systemInstanceStaleAfterSeconds int64 = 90
 
+// perfMetricsBucketSeconds mirrors NewAPI's default perf_metrics bucket size
+// (perf_metrics_setting.bucket_seconds, default 3600). NewAPI only flushes a
+// bucket to the DB after it closes, so the newest persisted row is always the
+// previous full bucket.
+const perfMetricsBucketSeconds int64 = 3600
+
+// perfWindowRange returns the [start, end] range for perf_metrics queries with
+// start aligned down to a bucket boundary. Without alignment a "1h" window
+// (now-3600 .. now) never contains any persisted bucket, because the latest
+// flushed bucket_ts is the start of the previous hour.
+func perfWindowRange(window string) (int64, int64) {
+	startTs, endTs := parsePeriodToTimestamps(window)
+	startTs -= startTs % perfMetricsBucketSeconds
+	return startTs, endTs
+}
+
 // ObservabilityService queries NewAPI v1.0+ observability & security tables:
 // perf_metrics, system_instances, audit_logs, and user_sessions.
 type ObservabilityService struct {
@@ -87,6 +103,13 @@ func (s *ObservabilityService) GetSystemInstances() (map[string]interface{}, err
 			"cpu_percent":         nil,
 			"memory_percent":      nil,
 			"storage_percent":     nil,
+			"storage_used_bytes":  nil,
+			"storage_total_bytes": nil,
+			// resources_sampled=false means NewAPI reported CPU/memory as 0, which
+			// happens when its performance monitor (系统设置 → 性能设置 → 性能监控)
+			// is disabled: common.StartSystemMonitor never samples, while disk usage
+			// is still collected on every heartbeat.
+			"resources_sampled": false,
 		}
 
 		rawInfo := strings.TrimSpace(fmt.Sprintf("%v", row["info"]))
@@ -113,14 +136,31 @@ func (s *ObservabilityService) GetSystemInstances() (map[string]interface{}, err
 					}
 				}
 				if res, ok := parsed["resources"].(map[string]interface{}); ok {
+					var cpuPct, memPct float64
+					hasCPU, hasMem := false, false
 					if cpu, ok := res["cpu"].(map[string]interface{}); ok && cpu["usage_percent"] != nil {
-						item["cpu_percent"] = math.Round(toFloat64(cpu["usage_percent"])*10) / 10
+						cpuPct, hasCPU = toFloat64(cpu["usage_percent"]), true
 					}
 					if mem, ok := res["memory"].(map[string]interface{}); ok && mem["usage_percent"] != nil {
-						item["memory_percent"] = math.Round(toFloat64(mem["usage_percent"])*10) / 10
+						memPct, hasMem = toFloat64(mem["usage_percent"]), true
 					}
-					if st, ok := res["storage"].(map[string]interface{}); ok && st["used_percent"] != nil {
-						item["storage_percent"] = math.Round(toFloat64(st["used_percent"])*10) / 10
+					// Used memory can never be exactly 0% on a live host; a 0 here
+					// is NewAPI's zero-value SystemStatus (monitor not running).
+					if hasMem && memPct > 0 {
+						item["resources_sampled"] = true
+						item["memory_percent"] = math.Round(memPct*10) / 10
+						if hasCPU {
+							item["cpu_percent"] = math.Round(cpuPct*10) / 10
+						}
+					}
+					if st, ok := res["storage"].(map[string]interface{}); ok {
+						if st["used_percent"] != nil {
+							item["storage_percent"] = math.Round(toFloat64(st["used_percent"])*10) / 10
+						}
+						if total := toInt64(st["total_bytes"]); total > 0 {
+							item["storage_total_bytes"] = total
+							item["storage_used_bytes"] = toInt64(st["used_bytes"])
+						}
 					}
 				}
 			}
@@ -149,7 +189,7 @@ func (s *ObservabilityService) GetPerfMetricsSummary(window string, groupFilter 
 		}, nil
 	}
 
-	startTs, endTs := parsePeriodToTimestamps(window)
+	startTs, endTs := perfWindowRange(window)
 	groupCol := s.db.QuoteIdentifier("group")
 
 	var args []interface{}
@@ -288,7 +328,7 @@ func (s *ObservabilityService) GetPerfMetricsTrend(window string, modelName stri
 		}, nil
 	}
 
-	startTs, endTs := parsePeriodToTimestamps(window)
+	startTs, endTs := perfWindowRange(window)
 	stepSec := int64(3600) // hourly
 	if endTs-startTs > 3*86400 {
 		stepSec = 86400 // daily for 7d/14d/30d

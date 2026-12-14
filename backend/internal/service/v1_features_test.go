@@ -172,15 +172,18 @@ func TestNewAPIV1ObservabilityAndSubscriptions(t *testing.T) {
 	// 1. system_instances (1 online, 1 stale)
 	db.MustExec(`INSERT INTO system_instances (node_name, info, started_at, last_seen_at, created_at, updated_at) VALUES
 		('node-master', '{"role":{"is_master":true},"runtime":{"version":"v1.0.0-rc.52","goos":"linux","goarch":"arm64"},"resources":{"cpu":{"usage_percent":12.4},"memory":{"usage_percent":45.8}}}', ?, ?, ?, ?),
-		('node-worker-stale', '{"role":{"is_master":false}}', ?, ?, ?, ?)`,
+		('node-worker-stale', '{"role":{"is_master":false},"resources":{"cpu":{"usage_percent":0},"memory":{"usage_percent":0},"storage":{"total_bytes":1000,"used_bytes":632,"used_percent":63.2}}}', ?, ?, ?, ?)`,
 		now-3600, now-10, now-3600, now-10,
 		now-7200, now-300, now-7200, now-300,
 	)
 
 	// 2. perf_metrics (TTFT = 400ms, TPS = 50 tok/s)
 	db.MustExec(`INSERT INTO perf_metrics (id, model_name, "group", bucket_ts, request_count, success_count, total_latency_ms, ttft_sum_ms, ttft_count, output_tokens, generation_ms) VALUES
-		(1, 'claude-sonnet-4-5', 'vip', ?, 10, 9, 25000, 3600, 9, 4500, 90000)`,
+		(1, 'claude-sonnet-4-5', 'vip', ?, 10, 9, 25000, 3600, 9, 4500, 90000),
+		(2, 'gpt-5', 'hourly', ?, 4, 4, 8000, 2000, 4, 1000, 20000)`,
 		now-600,
+		// NewAPI only persists closed hourly buckets: the newest row is the previous hour.
+		now-now%3600-3600,
 	)
 
 	// 3. audit_logs
@@ -220,6 +223,26 @@ func TestNewAPIV1ObservabilityAndSubscriptions(t *testing.T) {
 	}
 	if inst["total_nodes"] != 2 || inst["online_nodes"] != 1 {
 		t.Fatalf("unexpected instance counts: %+v", inst)
+	}
+	nodes := inst["items"].([]map[string]interface{})
+	byName := map[string]map[string]interface{}{}
+	for _, n := range nodes {
+		byName[n["node_name"].(string)] = n
+	}
+	if m := byName["node-master"]; m["resources_sampled"] != true || m["cpu_percent"] != 12.4 || m["memory_percent"] != 45.8 {
+		t.Fatalf("unexpected master node resources: %+v", m)
+	}
+	// CPU/memory reported as 0 => NewAPI performance monitor disabled; disk still reported.
+	if w := byName["node-worker-stale"]; w["resources_sampled"] != false || w["cpu_percent"] != nil || w["memory_percent"] != nil || w["storage_percent"] != 63.2 || w["storage_total_bytes"] != int64(1000) {
+		t.Fatalf("unexpected unsampled node resources: %+v", w)
+	}
+
+	hourly, err := obs.GetPerfMetricsSummary("1h", "hourly")
+	if err != nil {
+		t.Fatalf("GetPerfMetricsSummary 1h: %v", err)
+	}
+	if hm := hourly["models"].([]map[string]interface{}); len(hm) != 1 || hm[0]["model_name"] != "gpt-5" {
+		t.Fatalf("1h window should include the previous closed hourly bucket, got %+v", hm)
 	}
 
 	perf, err := obs.GetPerfMetricsSummary("24h", "vip")

@@ -24,6 +24,7 @@ import { Skeleton, TableSkeleton } from './ui/skeleton'
 import { PageHeader, FilterToolbar, EmptyState } from './ui/page-shell'
 import { ThemedEChart, ChartThemeTokens } from './ui/echart-box'
 import { cn } from '../lib/utils'
+import { ModelName } from './modelIcons'
 
 type WindowKey = '1h' | '6h' | '24h' | '3d' | '7d'
 
@@ -40,6 +41,9 @@ interface NodeInstance {
   cpu_percent: number | null
   memory_percent: number | null
   storage_percent: number | null
+  storage_used_bytes: number | null
+  storage_total_bytes: number | null
+  resources_sampled: boolean
 }
 
 interface InstancesResp {
@@ -84,6 +88,71 @@ interface PerfTrendPoint {
   avg_ttft_ms: number
   avg_latency_ms: number
   output_tps: number
+}
+
+function formatBytes(n: number | null): string {
+  if (!n || n <= 0) return '-'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+  let v = n
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`
+}
+
+function formatBytesPair(used: number | null, total: number | null): string | undefined {
+  if (!total || total <= 0) return undefined
+  const t = formatBytes(total)
+  const u = formatBytes(used)
+  const tUnit = t.split(' ')[1]
+  const [uNum, uUnit] = u.split(' ')
+  return uUnit === tUnit ? `${uNum} / ${t}` : `${u} / ${t}`
+}
+
+function usageTone(pct: number | null): string {
+  if (pct === null) return 'bg-muted-foreground/30'
+  if (pct >= 90) return 'bg-rose-500'
+  if (pct >= 75) return 'bg-amber-500'
+  return 'bg-emerald-500'
+}
+
+function UsageMetric({
+  icon: Icon,
+  label,
+  pct,
+  sub,
+  unsampled,
+}: {
+  icon: typeof Cpu
+  label: string
+  pct: number | null
+  sub?: string
+  unsampled?: boolean
+}) {
+  return (
+    <div className="min-w-0">
+      <div className="text-[10px] text-muted-foreground flex items-center gap-1">
+        <Icon className="h-3 w-3" /> {label}
+      </div>
+      <div
+        className={cn(
+          'font-mono font-semibold tabular-nums mt-0.5',
+          unsampled && 'text-muted-foreground font-normal text-[11px]'
+        )}
+      >
+        {unsampled ? '未采集' : pct !== null ? `${pct}%` : '-'}
+      </div>
+      <div className="mt-1 h-1 rounded-full bg-muted overflow-hidden">
+        <div
+          className={cn('h-full rounded-full transition-all', usageTone(pct))}
+          style={{ width: `${Math.min(100, Math.max(0, pct ?? 0))}%` }}
+        />
+      </div>
+      {sub && <div className="text-[10px] text-muted-foreground mt-1 truncate font-mono">{sub}</div>}
+    </div>
+  )
 }
 
 function formatDurationSince(startedAt: number): string {
@@ -363,45 +432,43 @@ export function PerfObservability() {
                             </Badge>
                           )}
                         </div>
-                        <div className="text-[11px] text-muted-foreground mt-1 flex items-center gap-2 flex-wrap font-mono">
-                          {node.version && <span>{node.version}</span>}
-                          {node.os_arch && <span>· {node.os_arch}</span>}
-                          {node.hostname && <span>· {node.hostname}</span>}
+                        <div className="text-[11px] text-muted-foreground mt-1 flex items-center gap-1.5 flex-wrap font-mono">
+                          {[node.version, node.os_arch, node.hostname !== node.node_name ? node.hostname : '']
+                            .filter(Boolean)
+                            .join(' · ') || '—'}
+                          <span>· 已运行 {formatDurationSince(node.started_at)}</span>
                         </div>
                       </div>
-                      <Badge variant={online ? 'success' : 'warning'} className="text-[10px]">
+                      <Badge variant={online ? 'success' : 'warning'} className="text-[10px] shrink-0">
                         {online ? `${node.heartbeat_age_sec}s 前心跳` : '心跳超时'}
                       </Badge>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2 pt-1 border-t border-border/60 text-xs">
-                      <div>
-                        <div className="text-[10px] text-muted-foreground flex items-center gap-1">
-                          <Cpu className="h-3 w-3" /> CPU
-                        </div>
-                        <div className="font-mono font-semibold tabular-nums mt-0.5">
-                          {node.cpu_percent !== null ? `${node.cpu_percent}%` : '-'}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-muted-foreground flex items-center gap-1">
-                          <Activity className="h-3 w-3" /> 内存
-                        </div>
-                        <div className="font-mono font-semibold tabular-nums mt-0.5">
-                          {node.memory_percent !== null ? `${node.memory_percent}%` : '-'}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-muted-foreground flex items-center gap-1">
-                          <HardDrive className="h-3 w-3" /> 磁盘 / 运行
-                        </div>
-                        <div className="font-mono font-semibold tabular-nums mt-0.5">
-                          {node.storage_percent !== null
-                            ? `${node.storage_percent}%`
-                            : formatDurationSince(node.started_at)}
-                        </div>
-                      </div>
+                    <div className="grid grid-cols-3 gap-3 pt-2.5 border-t border-border/60 text-xs">
+                      <UsageMetric
+                        icon={Cpu}
+                        label="CPU"
+                        pct={node.cpu_percent}
+                        unsampled={!node.resources_sampled}
+                      />
+                      <UsageMetric
+                        icon={Activity}
+                        label="内存"
+                        pct={node.memory_percent}
+                        unsampled={!node.resources_sampled}
+                      />
+                      <UsageMetric
+                        icon={HardDrive}
+                        label="磁盘"
+                        pct={node.storage_percent}
+                        sub={formatBytesPair(node.storage_used_bytes, node.storage_total_bytes)}
+                      />
                     </div>
+                    {!node.resources_sampled && (
+                      <div className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-400 bg-amber-500/10 rounded-md px-2.5 py-1.5">
+                        该节点上报的 CPU / 内存为 0，NewAPI 未在采集主机资源。请在 NewAPI「系统设置 → 运维 → 性能设置」中打开「启用性能监控」，下一次心跳（约 30 秒）后即可显示。
+                      </div>
+                    )}
                   </div>
                 )
               })}
@@ -458,7 +525,16 @@ export function PerfObservability() {
               首字延迟 (TTFT) 与生成速率 (TPS) 时序曲线
             </CardTitle>
             <CardDescription className="mt-1">
-              {selectedModel ? `模型：${selectedModel}` : '全平台活跃模型加权均值'}
+              {selectedModel ? (
+                <span className="inline-flex items-center gap-1">
+                  模型：<ModelName model={selectedModel} className="font-mono" iconClassName="h-3.5 w-3.5" />
+                </span>
+              ) : (
+                '全平台活跃模型加权均值'
+              )}
+              <span className="block text-[11px] mt-0.5 text-muted-foreground/80">
+                NewAPI 按整点小时分桶、桶结束后才落库，当前小时的数据会在下一个整点后出现
+              </span>
             </CardDescription>
           </div>
           {perfSummary?.models && perfSummary.models.length > 0 && (
@@ -572,8 +648,8 @@ export function PerfObservability() {
                     selectedModel === m.model_name && 'bg-accent/70'
                   )}
                 >
-                  <TableCell className="font-mono text-xs font-medium">
-                    {m.model_name}
+                  <TableCell className="font-mono text-xs font-medium max-w-[280px]">
+                    <ModelName model={m.model_name} />
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums">
                     {m.request_count.toLocaleString('zh-CN')}
