@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -60,6 +61,8 @@ type TopUpStatistics struct {
 	SuccessCreditedUSD float64 `json:"success_credited_usd"`
 	// AvgCompletionSecs 成功订单平均到账耗时（秒）
 	AvgCompletionSecs float64 `json:"avg_completion_secs"`
+	// AbnormalAmountCount 因 amount 超出合理上限（溢出试探）而被排除在上述统计之外的订单数
+	AbnormalAmountCount int64 `json:"abnormal_amount_count"`
 }
 
 // ListTopUpParams holds list query parameters
@@ -164,7 +167,8 @@ func topUpAnomalyReasons(rec TopUpRecord, now int64, pendingHours int) []string 
 	if rec.Money <= 0 {
 		reasons = append(reasons, "金额异常")
 	}
-	if rec.Amount <= 0 {
+	if rec.Amount <= 0 || topUpAmountOutOfRange(rec.Amount) {
+		// amount 超出合理上限 = 溢出试探单（如 amount = MaxInt64），同样归为「额度异常」（high 级别）
 		reasons = append(reasons, "额度异常")
 	}
 	if rec.CreateTime > 0 && rec.CompleteTime > 0 && rec.CompleteTime < rec.CreateTime {
@@ -517,60 +521,64 @@ func GetTopUpStatisticsFiltered(params ListTopUpParams) (*TopUpStatistics, error
 	db := database.Get()
 	whereSQL, args, _ := buildTopUpWhere(params)
 
-	bucketSQL := topUpStatusBucketSQL("t.status")
-	sql := fmt.Sprintf(`SELECT
-		COUNT(*) as total_count,
-		COALESCE(SUM(t.amount), 0) as total_amount,
-		COALESCE(SUM(t.money), 0) as total_money,
-		COALESCE(SUM(CASE WHEN (%s) = 'success' THEN 1 ELSE 0 END), 0) as success_count,
-		COALESCE(SUM(CASE WHEN (%s) = 'success' THEN t.amount ELSE 0 END), 0) as success_amount,
-		COALESCE(SUM(CASE WHEN (%s) = 'success' THEN t.money ELSE 0 END), 0) as success_money,
-		COALESCE(SUM(CASE WHEN (%s) = 'pending' THEN 1 ELSE 0 END), 0) as pending_count,
-		COALESCE(SUM(CASE WHEN (%s) = 'pending' THEN t.amount ELSE 0 END), 0) as pending_amount,
-		COALESCE(SUM(CASE WHEN (%s) = 'pending' THEN t.money ELSE 0 END), 0) as pending_money,
-		COALESCE(SUM(CASE WHEN (%s) = 'failed' THEN 1 ELSE 0 END), 0) as failed_count,
-		COALESCE(SUM(CASE WHEN (%s) = 'failed' THEN t.amount ELSE 0 END), 0) as failed_amount,
-		COALESCE(SUM(CASE WHEN (%s) = 'failed' THEN t.money ELSE 0 END), 0) as failed_money,
-		COALESCE(SUM(CASE WHEN (%s) = 'expired' THEN 1 ELSE 0 END), 0) as expired_count,
-		COALESCE(SUM(CASE WHEN (%s) = 'expired' THEN t.amount ELSE 0 END), 0) as expired_amount,
-		COALESCE(SUM(CASE WHEN (%s) = 'expired' THEN t.money ELSE 0 END), 0) as expired_money,
-		COALESCE(SUM(CASE WHEN (%s) = 'unknown' THEN 1 ELSE 0 END), 0) as unknown_count,
-		COALESCE(SUM(CASE WHEN (%s) = 'unknown' THEN t.amount ELSE 0 END), 0) as unknown_amount,
-		COALESCE(SUM(CASE WHEN (%s) = 'unknown' THEN t.money ELSE 0 END), 0) as unknown_money,
-		COALESCE(SUM(CASE WHEN (%s) = 'success' THEN %s ELSE 0 END), 0) as success_credited_usd,
-		COALESCE(SUM(CASE WHEN (%s) = 'success' AND t.create_time > 0 AND t.complete_time >= t.create_time THEN t.complete_time - t.create_time ELSE 0 END), 0) as success_duration_sum,
-		COALESCE(SUM(CASE WHEN (%s) = 'success' AND t.create_time > 0 AND t.complete_time >= t.create_time THEN 1 ELSE 0 END), 0) as success_duration_count
-		FROM top_ups t LEFT JOIN users u ON t.user_id = u.id WHERE %s`,
-		bucketSQL, bucketSQL, bucketSQL,
-		bucketSQL, bucketSQL, bucketSQL,
-		bucketSQL, bucketSQL, bucketSQL,
-		bucketSQL, bucketSQL, bucketSQL,
-		bucketSQL, bucketSQL, bucketSQL,
-		bucketSQL, topUpCreditedUSDSQL("t"), bucketSQL, bucketSQL,
-		whereSQL)
+	// 溢出试探订单（amount 超出合理上限）单独归入 'abnormal' 桶：
+	// 所有按状态拆分的计数/金额都天然剔除它们，total_* 也只统计正常订单，
+	// 避免 SUM(amount) 撑爆 int64 或被天文数字带偏；剔除数量通过 abnormal_amount_count 返回。
+	bucketSQL := fmt.Sprintf("CASE WHEN %s THEN 'abnormal' ELSE (%s) END",
+		topUpAmountOutOfRangeSQL("t"), topUpStatusBucketSQL("t.status"))
+	normal := fmt.Sprintf("(%s) <> 'abnormal'", bucketSQL)
+	inBucket := func(bucket string) string { return fmt.Sprintf("(%s) = '%s'", bucketSQL, bucket) }
+	sumIf := func(cond, expr, alias string) string {
+		return fmt.Sprintf("COALESCE(SUM(CASE WHEN %s THEN %s ELSE 0 END), 0) as %s", cond, expr, alias)
+	}
 
+	cols := []string{
+		sumIf(normal, "1", "total_count"),
+		sumIf(normal, "t.amount", "total_amount"),
+		sumIf(normal, "t.money", "total_money"),
+	}
+	for _, bucket := range []string{"success", "pending", "failed", "expired", "unknown"} {
+		cols = append(cols,
+			sumIf(inBucket(bucket), "1", bucket+"_count"),
+			sumIf(inBucket(bucket), "t.amount", bucket+"_amount"),
+			sumIf(inBucket(bucket), "t.money", bucket+"_money"),
+		)
+	}
+	successTimed := inBucket("success") + " AND t.create_time > 0 AND t.complete_time >= t.create_time"
+	cols = append(cols,
+		sumIf(inBucket("success"), topUpCreditedUSDSQL("t"), "success_credited_usd"),
+		sumIf(successTimed, "t.complete_time - t.create_time", "success_duration_sum"),
+		sumIf(successTimed, "1", "success_duration_count"),
+		sumIf(inBucket("abnormal"), "1", "abnormal_amount_count"),
+	)
+	sql := fmt.Sprintf("SELECT\n\t\t%s\n\t\tFROM top_ups t LEFT JOIN users u ON t.user_id = u.id WHERE %s",
+		strings.Join(cols, ",\n\t\t"), whereSQL)
+
+	// 金额类聚合用 float64 接收：PG 的 SUM(bigint) 返回 numeric，int64 接不住超范围值时
+	// 会让整个接口 500；float64 即使遇到异常数据也只是精度损失，不会扫描失败。
 	type rawStats struct {
 		TotalCount           int64   `db:"total_count"`
-		TotalAmount          int64   `db:"total_amount"`
+		TotalAmount          float64 `db:"total_amount"`
 		TotalMoney           float64 `db:"total_money"`
 		SuccessCount         int64   `db:"success_count"`
-		SuccessAmount        int64   `db:"success_amount"`
+		SuccessAmount        float64 `db:"success_amount"`
 		SuccessMoney         float64 `db:"success_money"`
 		PendingCount         int64   `db:"pending_count"`
-		PendingAmount        int64   `db:"pending_amount"`
+		PendingAmount        float64 `db:"pending_amount"`
 		PendingMoney         float64 `db:"pending_money"`
 		FailedCount          int64   `db:"failed_count"`
-		FailedAmount         int64   `db:"failed_amount"`
+		FailedAmount         float64 `db:"failed_amount"`
 		FailedMoney          float64 `db:"failed_money"`
 		ExpiredCount         int64   `db:"expired_count"`
-		ExpiredAmount        int64   `db:"expired_amount"`
+		ExpiredAmount        float64 `db:"expired_amount"`
 		ExpiredMoney         float64 `db:"expired_money"`
 		UnknownCount         int64   `db:"unknown_count"`
-		UnknownAmount        int64   `db:"unknown_amount"`
+		UnknownAmount        float64 `db:"unknown_amount"`
 		UnknownMoney         float64 `db:"unknown_money"`
 		SuccessCreditedUSD   float64 `db:"success_credited_usd"`
 		SuccessDurationSum   float64 `db:"success_duration_sum"`
 		SuccessDurationCount int64   `db:"success_duration_count"`
+		AbnormalAmountCount  int64   `db:"abnormal_amount_count"`
 	}
 
 	var raw rawStats
@@ -584,27 +592,43 @@ func GetTopUpStatisticsFiltered(params ListTopUpParams) (*TopUpStatistics, error
 	}
 
 	return &TopUpStatistics{
-		SuccessCreditedUSD: round2(raw.SuccessCreditedUSD),
-		AvgCompletionSecs:  avgSecs,
-		TotalCount:         raw.TotalCount,
-		TotalAmount:        raw.TotalAmount,
-		TotalMoney:         raw.TotalMoney,
-		SuccessCount:       raw.SuccessCount,
-		SuccessAmount:      raw.SuccessAmount,
-		SuccessMoney:       raw.SuccessMoney,
-		PendingCount:       raw.PendingCount,
-		PendingAmount:      raw.PendingAmount,
-		PendingMoney:       raw.PendingMoney,
-		FailedCount:        raw.FailedCount,
-		FailedAmount:       raw.FailedAmount,
-		FailedMoney:        raw.FailedMoney,
-		ExpiredCount:       raw.ExpiredCount,
-		ExpiredAmount:      raw.ExpiredAmount,
-		ExpiredMoney:       raw.ExpiredMoney,
-		UnknownCount:       raw.UnknownCount,
-		UnknownAmount:      raw.UnknownAmount,
-		UnknownMoney:       raw.UnknownMoney,
+		SuccessCreditedUSD:  round2(raw.SuccessCreditedUSD),
+		AvgCompletionSecs:   avgSecs,
+		TotalCount:          raw.TotalCount,
+		TotalAmount:         clampFloatToInt64(raw.TotalAmount),
+		TotalMoney:          raw.TotalMoney,
+		SuccessCount:        raw.SuccessCount,
+		SuccessAmount:       clampFloatToInt64(raw.SuccessAmount),
+		SuccessMoney:        raw.SuccessMoney,
+		PendingCount:        raw.PendingCount,
+		PendingAmount:       clampFloatToInt64(raw.PendingAmount),
+		PendingMoney:        raw.PendingMoney,
+		FailedCount:         raw.FailedCount,
+		FailedAmount:        clampFloatToInt64(raw.FailedAmount),
+		FailedMoney:         raw.FailedMoney,
+		ExpiredCount:        raw.ExpiredCount,
+		ExpiredAmount:       clampFloatToInt64(raw.ExpiredAmount),
+		ExpiredMoney:        raw.ExpiredMoney,
+		UnknownCount:        raw.UnknownCount,
+		UnknownAmount:       clampFloatToInt64(raw.UnknownAmount),
+		UnknownMoney:        raw.UnknownMoney,
+		AbnormalAmountCount: raw.AbnormalAmountCount,
 	}, nil
+}
+
+// clampFloatToInt64 把 float64 聚合值安全转换为 int64（超出范围时截断到边界，
+// Go 对越界 float→int 转换的结果是未定义的）。
+func clampFloatToInt64(v float64) int64 {
+	switch {
+	case math.IsNaN(v):
+		return 0
+	case v >= math.MaxInt64:
+		return math.MaxInt64
+	case v <= math.MinInt64:
+		return math.MinInt64
+	default:
+		return int64(math.Round(v))
+	}
 }
 
 // GetPaymentMethods returns distinct payment methods

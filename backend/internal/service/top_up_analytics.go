@@ -189,7 +189,7 @@ func topUpTrendsDaily(startTs, endTs int64) ([]TopUpTrendPoint, error) {
 		WHERE create_time >= ? AND create_time <= ?%s
 		GROUP BY %s
 		ORDER BY bucket ASC`,
-		dayGroupExpr, successStatusCondition(), successStatusCondition(), topUpWhitelistSQL("user_id"), dayGroupExpr))
+		dayGroupExpr, successStatusCondition(), successStatusCondition(), topUpWhitelistSQL("user_id")+topUpSaneAmountSQL(""), dayGroupExpr))
 
 	rows, err := db.QueryWithTimeout(15*time.Second, query, startTs, endTs)
 	if err != nil {
@@ -248,7 +248,7 @@ func topUpTrendsWeekly(startTs, endTs int64) ([]TopUpTrendPoint, error) {
 		WHERE create_time >= ? AND create_time <= ?%s
 		GROUP BY %s
 		ORDER BY bucket ASC`,
-		weekGroupExpr, successStatusCondition(), successStatusCondition(), topUpWhitelistSQL("user_id"), weekGroupExpr))
+		weekGroupExpr, successStatusCondition(), successStatusCondition(), topUpWhitelistSQL("user_id")+topUpSaneAmountSQL(""), weekGroupExpr))
 
 	rows, err := db.QueryWithTimeout(15*time.Second, query, startTs, endTs)
 	if err != nil {
@@ -320,7 +320,7 @@ func topUpTrendsMonthly(startTs, endTs int64) ([]TopUpTrendPoint, error) {
 			COALESCE(SUM(CASE WHEN %s THEN money ELSE 0 END), 0) as success_money
 		FROM top_ups
 		WHERE create_time >= ? AND create_time <= ?%s`,
-		successStatusCondition(), successStatusCondition(), topUpWhitelistSQL("user_id")))
+		successStatusCondition(), successStatusCondition(), topUpWhitelistSQL("user_id")+topUpSaneAmountSQL("")))
 
 	result := make([]TopUpTrendPoint, 0)
 	for !cursor.After(endTime) {
@@ -782,7 +782,7 @@ func GetTopUpFunnel(days int) (*TopUpFunnelData, error) {
 			COALESCE(SUM(money), 0) as money
 		FROM top_ups
 		WHERE create_time >= ?%s
-		GROUP BY 1`, bucketSQL, topUpWhitelistSQL("user_id")))
+		GROUP BY 1`, bucketSQL, topUpWhitelistSQL("user_id")+topUpSaneAmountSQL("")))
 
 	statusRows, err := db.QueryWithTimeout(15*time.Second, statusQuery, startTime)
 	if err != nil {
@@ -819,7 +819,7 @@ func GetTopUpFunnel(days int) (*TopUpFunnelData, error) {
 		FROM top_ups
 		WHERE create_time >= ?%s
 		GROUP BY payment_method
-		ORDER BY total_count DESC`, successStatusCondition(), topUpWhitelistSQL("user_id")))
+		ORDER BY total_count DESC`, successStatusCondition(), topUpWhitelistSQL("user_id")+topUpSaneAmountSQL("")))
 
 	paymentRows, err := db.QueryWithTimeout(15*time.Second, paymentQuery, startTime)
 	if err != nil {

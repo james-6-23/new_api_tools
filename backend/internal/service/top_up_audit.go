@@ -274,7 +274,7 @@ func buildTopUpAnomalySQLFilters(statusBucketSQL string, now int64, pendingHours
 		pending24h:           pendingOlderThan(24 * 3600),
 		completeBeforeCreate: "COALESCE(t.create_time, 0) > 0 AND COALESCE(t.complete_time, 0) > 0 AND t.complete_time < t.create_time",
 		invalidMoney:         "COALESCE(t.money, 0) <= 0",
-		invalidAmount:        "COALESCE(t.amount, 0) <= 0",
+		invalidAmount:        "(COALESCE(t.amount, 0) <= 0 OR " + topUpAmountOutOfRangeSQL("t") + ")",
 		emptyTradeNo:         "TRIM(COALESCE(t.trade_no, '')) = ''",
 		unknownStatus:        fmt.Sprintf("(%s) = 'unknown'", statusBucketSQL),
 	}
@@ -310,7 +310,7 @@ func GetTopUpProviderHealth(days int) ([]TopUpProviderHealth, error) {
 			COALESCE(create_time, 0) as create_time,
 			COALESCE(complete_time, 0) as complete_time
 		FROM top_ups
-		WHERE create_time >= ?%s`, paymentProviderExpr, topUpWhitelistSQL("user_id")))
+		WHERE create_time >= ?%s`, paymentProviderExpr, topUpWhitelistSQL("user_id")+topUpSaneAmountSQL("")))
 
 	rows, err := db.QueryWithTimeout(15*time.Second, query, startTime)
 	if err != nil {

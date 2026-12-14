@@ -96,6 +96,8 @@ interface TopUpStatistics {
   unknown_count: number
   unknown_amount: number
   unknown_money: number
+  /** amount 超出合理上限（溢出试探）而被排除在统计之外的订单数 */
+  abnormal_amount_count?: number
 }
 
 interface PaginatedResponse {
@@ -630,6 +632,14 @@ export function TopUps() {
                             >
                               {statistics?.unknown_count} 未知
                             </button>
+                          )}
+                          {(statistics?.abnormal_amount_count || 0) > 0 && (
+                            <span
+                              className="ml-1.5 font-medium text-rose-600 dark:text-rose-400 cursor-help"
+                              title="这些订单的充值数量超出 NewAPI 可入账上限（≥ 2147483647），属于溢出试探单，不可能被正常入账，已从全部统计中排除；订单列表中仍可看到，并标记为「额度异常」"
+                            >
+                              已排除 {statistics?.abnormal_amount_count} 笔额度超限
+                            </span>
                           )}
                         </span>
                       </div>

@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"hash/fnv"
+	"math"
 	"strconv"
 	"strings"
 
@@ -40,6 +41,35 @@ func topUpWhitelistCacheTag() string {
 		_, _ = h.Write([]byte{','})
 	}
 	return fmt.Sprintf("wl%x", h.Sum32())
+}
+
+// topUpMaxSaneAmount 是 top_ups.amount 的合理上限（不含）。
+//
+// 上游 NewAPI 的用户额度以 int32 为上限（common.MaxQuota = math.MaxInt32），且下单时会拒绝
+// 入账额度 >= MaxQuota 的订单；而任何渠道下入账额度都 >= amount（USD 模式 amount×QuotaPerUnit，
+// Tokens 模式 ≈ amount，Creem 的 amount 本身就是 raw quota）。因此 amount >= MaxInt32 的订单
+// 不可能被正常入账，只可能来自旧版本缺少校验时的溢出试探（如 amount = MaxInt64）。
+// 这类订单的 SUM 会撑爆 int64、把金额统计带偏，所以统计时一律剔除，并在列表/巡检中标为「额度异常」。
+const topUpMaxSaneAmount int64 = math.MaxInt32
+
+// topUpAmountOutOfRange 判断单笔订单 amount 是否超出合理上限。
+func topUpAmountOutOfRange(amount int64) bool {
+	return amount >= topUpMaxSaneAmount
+}
+
+// topUpAmountOutOfRangeSQL 返回「amount 超出合理上限」的 SQL 条件。alias 为表别名（如 "t"），可为空。
+func topUpAmountOutOfRangeSQL(alias string) string {
+	prefix := ""
+	if alias != "" {
+		prefix = alias + "."
+	}
+	return fmt.Sprintf("COALESCE(%samount, 0) >= %d", prefix, topUpMaxSaneAmount)
+}
+
+// topUpSaneAmountSQL 返回 " AND <amount 在合理范围内>"，用法与 topUpWhitelistSQL 相同，
+// 直接拼到分析类 SQL 的 WHERE 末尾，剔除溢出试探订单。
+func topUpSaneAmountSQL(alias string) string {
+	return " AND NOT (" + topUpAmountOutOfRangeSQL(alias) + ")"
 }
 
 // topUpCreditedUSDSQL 是 topUpCreditedUSD 的 SQL 版本，用于聚合统计。alias 为表别名（如 "t"）。
