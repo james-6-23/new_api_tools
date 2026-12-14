@@ -21,12 +21,11 @@ import {
   ArrowUpRight,
   Filter,
   X,
+  LayoutList,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card'
 import { Button } from './ui/button'
-import { Badge } from './ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table'
-import { Select } from './ui/select'
 import { Input } from './ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs'
 import { Skeleton, TableSkeleton } from './ui/skeleton'
@@ -40,14 +39,17 @@ import {
   DATE_PRESETS,
   PaymentMethodChip,
   PaymentProviderLabel,
+  TopUpStatusBadge,
   copyText,
   fmtDuration,
+  fmtRelative,
   matchDatePreset,
   resolveDatePreset,
-  topUpStatusLabel,
-  topUpStatusVariant,
+  topUpStatusDot,
   type DatePreset,
 } from './topUpShared'
+import { PaymentMethodPicker, describeMethodFilter } from './PaymentMethodPicker'
+import { parsePaymentMethod } from './paymentIcons'
 import { cn } from '../lib/utils'
 import { useDebouncedValue } from '../lib/useDebouncedValue'
 import {
@@ -146,8 +148,85 @@ interface UserQuotaIncomeSummary {
   total_income_usd: number
 }
 
-const getStatusLabel = topUpStatusLabel
-const getStatusVariant = topUpStatusVariant
+
+const AVATAR_TONES = [
+  'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+  'bg-violet-500/15 text-violet-700 dark:text-violet-300',
+  'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+  'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+  'bg-rose-500/15 text-rose-700 dark:text-rose-300',
+  'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300',
+  'bg-teal-500/15 text-teal-700 dark:text-teal-300',
+]
+
+/** 按用户 ID 固定配色的首字母头像 */
+function UserAvatar({ userId, name }: { userId: number; name: string }) {
+  const initial = (name.trim()[0] || '#').toUpperCase()
+  return (
+    <span
+      className={cn(
+        'flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold uppercase',
+        AVATAR_TONES[Math.abs(userId) % AVATAR_TONES.length]
+      )}
+      aria-hidden="true"
+    >
+      {initial}
+    </span>
+  )
+}
+
+/** 长交易号首尾保留、中间省略，便于肉眼比对 */
+function middleEllipsis(text: string, head = 10, tail = 6) {
+  if (text.length <= head + tail + 1) return text
+  return `${text.slice(0, head)}…${text.slice(-tail)}`
+}
+
+/** 带清除按钮的搜索框 */
+function SearchInput({
+  value,
+  onChange,
+  placeholder,
+  className,
+  mono,
+}: {
+  value: string
+  onChange: (v: string) => void
+  placeholder: string
+  className?: string
+  mono?: boolean
+}) {
+  return (
+    <div className={cn('relative', className)}>
+      <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+      <Input
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && value) {
+            e.preventDefault()
+            onChange('')
+          }
+        }}
+        placeholder={placeholder}
+        className={cn('h-8 pl-8 pr-7 text-xs', mono && value && 'font-mono')}
+        spellCheck={false}
+        autoComplete="off"
+      />
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange('')}
+          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+          aria-label="清除"
+          title="清除（Esc）"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      )}
+    </div>
+  )
+}
 
 export function TopUps() {
   const { showToast } = useToast()
@@ -221,12 +300,20 @@ export function TopUps() {
     })
   if (tradeNoSearch.trim())
     activeFilterChips.push({ key: 'trade', label: '交易号', value: tradeNoSearch.trim(), clear: () => setTradeNoSearch('') })
-  if (statusFilter)
-    activeFilterChips.push({ key: 'status', label: '状态', value: getStatusLabel(statusFilter), clear: () => setStatusFilter('') })
   if (paymentProviderFilter)
-    activeFilterChips.push({ key: 'provider', label: '渠道', value: paymentProviderFilter, clear: () => setPaymentProviderFilter('') })
+    activeFilterChips.push({
+      key: 'provider',
+      label: '渠道',
+      value: parsePaymentMethod(paymentProviderFilter).label,
+      clear: () => setPaymentProviderFilter(''),
+    })
   if (paymentMethodFilter)
-    activeFilterChips.push({ key: 'method', label: '方式', value: paymentMethodFilter, clear: () => setPaymentMethodFilter('') })
+    activeFilterChips.push({
+      key: 'method',
+      label: '方式',
+      value: describeMethodFilter(paymentMethodFilter, paymentMethods),
+      clear: () => setPaymentMethodFilter(''),
+    })
   if (startDate || endDate)
     activeFilterChips.push({
       key: 'date',
@@ -407,6 +494,16 @@ export function TopUps() {
     setStartDate('')
     setEndDate('')
   }
+
+  const statusTabs: { id: StatusFilter; label: string; count: number }[] = [
+    { id: '', label: '全部', count: statistics?.total_count || 0 },
+    { id: 'success', label: '成功', count: statistics?.success_count || 0 },
+    { id: 'pending', label: '待处理', count: statistics?.pending_count || 0 },
+    { id: 'failed', label: '失败', count: statistics?.failed_count || 0 },
+    { id: 'expired', label: '已过期', count: statistics?.expired_count || 0 },
+  ]
+  if ((statistics?.unknown_count || 0) > 0 || statusFilter === 'unknown')
+    statusTabs.push({ id: 'unknown', label: '未知', count: statistics?.unknown_count || 0 })
 
   const handleToggleStatus = (nextStatus: StatusFilter) => {
     setStatusFilter((prev) => (prev === nextStatus ? '' : nextStatus))
@@ -836,70 +933,34 @@ export function TopUps() {
               ) : undefined
             }
           >
-            <div className="relative w-full sm:w-48">
-              <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
-              <Input
-                type="text"
-                value={usernameSearch}
-                onChange={(e) => setUsernameSearch(e.target.value)}
-                placeholder="用户名 / 用户ID精确查"
-                className="h-8 pl-8 text-xs"
-                spellCheck={false}
-                autoComplete="off"
-              />
-            </div>
-
-            <div className="relative w-full sm:w-48">
-              <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
-              <Input
-                type="text"
-                value={tradeNoSearch}
-                onChange={(e) => setTradeNoSearch(e.target.value)}
-                placeholder="交易号精确/模糊搜索"
-                className="h-8 pl-8 text-xs font-mono"
-                spellCheck={false}
-                autoComplete="off"
-              />
-            </div>
-
-            <Select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-              className="h-8 text-xs w-[112px]"
-            >
-              <option value="">全部状态</option>
-              <option value="success">成功</option>
-              <option value="pending">待处理</option>
-              <option value="failed">失败</option>
-              <option value="expired">已过期</option>
-              <option value="unknown">未知</option>
-            </Select>
-
-            <Select
-              value={paymentProviderFilter}
-              onChange={(e) => setPaymentProviderFilter(e.target.value)}
-              className="h-8 text-xs w-[124px]"
-            >
-              <option value="">全部渠道</option>
-              {paymentProviders.map((provider) => (
-                <option key={provider} value={provider}>
-                  {provider}
-                </option>
-              ))}
-            </Select>
-
-            <Select
+            <SearchInput
+              value={usernameSearch}
+              onChange={setUsernameSearch}
+              placeholder="用户名 / 用户 ID"
+              className="w-full sm:w-44"
+            />
+            <SearchInput
+              value={tradeNoSearch}
+              onChange={setTradeNoSearch}
+              placeholder="交易号（支持片段）"
+              className="w-full sm:w-48"
+              mono
+            />
+            <PaymentMethodPicker
               value={paymentMethodFilter}
-              onChange={(e) => setPaymentMethodFilter(e.target.value)}
-              className="h-8 text-xs w-[124px]"
-            >
-              <option value="">全部方式</option>
-              {paymentMethods.map((method) => (
-                <option key={method} value={method}>
-                  {method}
-                </option>
-              ))}
-            </Select>
+              onChange={setPaymentMethodFilter}
+              options={paymentMethods}
+              placeholder="全部支付方式"
+              className="w-full sm:w-[168px]"
+            />
+            <PaymentMethodPicker
+              value={paymentProviderFilter}
+              onChange={setPaymentProviderFilter}
+              options={paymentProviders}
+              placeholder="全部渠道"
+              groupCrypto={false}
+              className="w-full sm:w-[132px]"
+            />
 
             <div className="flex items-center gap-1.5 flex-wrap">
               <Input
@@ -951,11 +1012,53 @@ export function TopUps() {
             </div>
           </FilterToolbar>
 
-          {/* 已生效筛选条件：可逐个移除 */}
-          {activeFilterChips.length > 0 && (
-            <div className="flex items-center gap-1.5 flex-wrap text-xs -mt-1">
+          {/* 状态分段筛选（计数随其他筛选联动）+ 已生效筛选条件 */}
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+            <div
+              role="tablist"
+              aria-label="按订单状态筛选"
+              className="inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border border-border bg-muted/40 p-0.5 custom-scrollbar"
+            >
+              {statusTabs.map((tab) => {
+                const active = statusFilter === tab.id
+                return (
+                  <button
+                    key={tab.id || 'all'}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={cn(
+                      'inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs font-medium transition-colors',
+                      active
+                        ? 'bg-card text-foreground shadow-sm ring-1 ring-border'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {tab.id ? (
+                      <span className={cn('h-1.5 w-1.5 rounded-full', topUpStatusDot(tab.id))} />
+                    ) : (
+                      <LayoutList className="h-3.5 w-3.5" />
+                    )}
+                    {tab.label}
+                    <span
+                      className={cn(
+                        'min-w-[1.25rem] rounded-full px-1.5 text-center text-[10px] tabular-nums leading-4',
+                        active ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'
+                      )}
+                    >
+                      {statistics ? tab.count.toLocaleString('zh-CN') : '–'}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="flex min-h-[28px] items-center gap-1.5 flex-wrap text-xs">
               <span className="text-muted-foreground">
-                筛选结果 <strong className="font-semibold text-foreground tabular-nums">{total.toLocaleString('zh-CN')}</strong> 条：
+                {activeFilterChips.length > 0 || statusFilter ? '筛选结果' : '共'}{' '}
+                <strong className="font-semibold text-foreground tabular-nums">{total.toLocaleString('zh-CN')}</strong> 条
+                {activeFilterChips.length > 0 && '：'}
               </span>
               {activeFilterChips.map((chip) => (
                 <button
@@ -970,8 +1073,17 @@ export function TopUps() {
                   <X className="h-3 w-3 text-muted-foreground group-hover:text-foreground" />
                 </button>
               ))}
+              {activeFilterChips.length > 1 && (
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="text-[11px] text-muted-foreground hover:text-foreground hover:underline underline-offset-2"
+                >
+                  全部清除
+                </button>
+              )}
             </div>
-          )}
+          </div>
 
           {/* Row 4: Records Table */}
           {loading && records.length === 0 ? (
@@ -1004,10 +1116,10 @@ export function TopUps() {
                     加载中
                   </div>
                 )}
-                <Table className="min-w-[880px]">
+                <Table className="min-w-[960px]">
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-[120px]">订单 / 时间</TableHead>
+                      <TableHead className="w-[118px]">订单 / 时间</TableHead>
                       <TableHead>用户</TableHead>
                       <TableHead
                         className="text-right whitespace-nowrap"
@@ -1015,7 +1127,7 @@ export function TopUps() {
                       >
                         实付 / 入账
                       </TableHead>
-                      <TableHead>交易号</TableHead>
+                      <TableHead className="pl-6">交易号</TableHead>
                       <TableHead className="whitespace-nowrap">支付方式</TableHead>
                       <TableHead>状态</TableHead>
                       <TableHead>异常标记</TableHead>
@@ -1027,16 +1139,18 @@ export function TopUps() {
                       const selected = detail.open && detail.id === record.id
                       const credited = record.credited_usd ?? record.amount
                       const anomalies = record.anomaly_reasons || []
+                      const displayName = record.username || `用户 #${record.user_id}`
+                      const methodActive = paymentMethodFilter === record.payment_method
                       return (
                         <TableRow
                           key={record.id}
                           className={cn(
-                            'cursor-pointer',
+                            'group/row cursor-pointer',
                             selected && 'bg-primary/[0.06] hover:bg-primary/[0.08] shadow-[inset_2px_0_0_hsl(var(--primary))]',
-                            anomalies.length > 0 && !selected && 'bg-amber-500/[0.03]'
+                            anomalies.length > 0 && !selected && 'bg-amber-500/[0.03] shadow-[inset_2px_0_0_rgb(245_158_11/0.55)]'
                           )}
                           onClick={(e) => {
-                            // 行内按钮（用户/筛选/复制）自行处理，不触发详情抽屉
+                            // 行内按钮（用户/筛选/复制/支付方式）自行处理，不触发详情抽屉
                             if ((e.target as HTMLElement).closest('button')) return
                             openDetail(record)
                           }}
@@ -1046,14 +1160,14 @@ export function TopUps() {
                               <button
                                 type="button"
                                 onClick={() => openDetail(record)}
-                                className="w-fit font-mono text-xs tabular-nums text-foreground hover:text-primary hover:underline underline-offset-2"
+                                className="w-fit font-mono text-xs font-medium tabular-nums text-foreground hover:text-primary hover:underline underline-offset-2"
                                 title="查看订单详情"
                               >
                                 #{record.id}
                               </button>
                               <span
                                 className="text-[11px] text-muted-foreground tabular-nums"
-                                title={`创建 ${formatTimestamp(record.create_time)}${
+                                title={`创建 ${formatTimestamp(record.create_time)}（${fmtRelative(record.create_time)}）${
                                   record.complete_time > 0 ? `\n完成 ${formatTimestamp(record.complete_time)}` : ''
                                 }`}
                               >
@@ -1062,81 +1176,102 @@ export function TopUps() {
                             </div>
                           </TableCell>
                           <TableCell>
-                            <div className="flex flex-col gap-0.5 min-w-0">
-                              <button
-                                type="button"
-                                onClick={() => inspectUser(record.user_id, record.username || undefined)}
-                                className="group inline-flex items-center gap-1 text-left font-medium text-foreground hover:text-primary transition-colors w-fit max-w-full"
-                                title="点击查看用户详情抽屉"
-                              >
-                                <span className="truncate max-w-[150px]">
-                                  {record.username || `用户 #${record.user_id}`}
-                                </span>
-                                <ArrowUpRight className="h-3 w-3 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
-                              </button>
-                              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground whitespace-nowrap">
-                                <span className="font-mono tabular-nums">ID {record.user_id}</span>
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <UserAvatar userId={record.user_id} name={record.username || ''} />
+                              <div className="flex flex-col gap-0.5 min-w-0">
                                 <button
                                   type="button"
-                                  onClick={() => setUsernameSearch(String(record.user_id))}
-                                  className="inline-flex items-center gap-0.5 rounded px-1 -mx-0.5 hover:bg-accent hover:text-foreground transition-colors"
-                                  title="按此用户 ID 筛选订单与对账汇总"
+                                  onClick={() => inspectUser(record.user_id, record.username || undefined)}
+                                  className="group inline-flex items-center gap-1 text-left font-medium text-foreground hover:text-primary transition-colors w-fit max-w-full"
+                                  title="点击查看用户详情抽屉"
                                 >
-                                  <Filter className="h-2.5 w-2.5" />
-                                  <span>筛选</span>
+                                  <span className="truncate max-w-[140px]">{displayName}</span>
+                                  <ArrowUpRight className="h-3 w-3 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
                                 </button>
+                                <div className="flex items-center gap-1 text-[11px] text-muted-foreground whitespace-nowrap">
+                                  <span className="font-mono tabular-nums">ID {record.user_id}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setUsernameSearch(String(record.user_id))}
+                                    className="inline-flex items-center gap-0.5 rounded px-1 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 hover:bg-accent hover:text-foreground transition-opacity"
+                                    title="按此用户 ID 筛选订单与对账汇总"
+                                  >
+                                    <Filter className="h-2.5 w-2.5" />
+                                    <span>只看 TA</span>
+                                  </button>
+                                </div>
                               </div>
                             </div>
                           </TableCell>
                           <TableCell className="text-right whitespace-nowrap">
                             <div className="flex flex-col items-end gap-0.5 tabular-nums">
-                              <span className="font-mono font-semibold text-foreground" title="用户实际支付金额">
+                              <span
+                                className={cn(
+                                  'font-mono font-semibold',
+                                  bucket === 'success' ? 'text-foreground' : 'text-muted-foreground'
+                                )}
+                                title="用户实际支付金额"
+                              >
                                 {formatMoney(record.money)}
                               </span>
                               <span
-                                className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400"
+                                className={cn(
+                                  'font-mono text-[11px]',
+                                  bucket === 'success'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-muted-foreground/70'
+                                )}
                                 title={
-                                  record.credited_usd !== undefined && record.credited_usd !== record.amount
-                                    ? `入账额度；原始 amount = ${record.amount}（已按渠道换算）`
-                                    : '用户获得的入账额度'
+                                  (bucket === 'success' ? '已入账额度' : '订单未成功，额度未入账') +
+                                  (record.credited_usd !== undefined && record.credited_usd !== record.amount
+                                    ? `；原始 amount = ${record.amount}（已按渠道换算）`
+                                    : '')
                                 }
                               >
-                                +${formatAmount(credited)}
+                                {bucket === 'success' ? '+' : ''}${formatAmount(credited)}
                               </span>
                             </div>
                           </TableCell>
-                          <TableCell>
+                          <TableCell className="pl-6">
                             {record.trade_no ? (
-                              <div className="inline-flex items-center gap-0.5 max-w-[190px] group/trade">
+                              <div className="inline-flex items-center gap-1 max-w-[220px]">
                                 <span
-                                  className="font-mono text-xs text-muted-foreground truncate"
+                                  className="font-mono text-xs text-muted-foreground whitespace-nowrap"
                                   title={record.trade_no}
                                 >
-                                  {record.trade_no}
+                                  {middleEllipsis(record.trade_no)}
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => copyTradeNo(record.trade_no)}
-                                  className="opacity-0 group-hover/trade:opacity-100 focus-visible:opacity-100 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-opacity shrink-0"
-                                  title="复制交易号"
+                                  className="opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-opacity shrink-0"
+                                  title="复制完整交易号"
                                   aria-label="复制交易号"
                                 >
                                   <Copy className="h-3 w-3" />
                                 </button>
                               </div>
                             ) : (
-                              <span className="text-xs text-muted-foreground">-</span>
+                              <span className="text-xs text-muted-foreground/60">—</span>
                             )}
                           </TableCell>
                           <TableCell className="whitespace-nowrap">
                             <div className="flex flex-col items-start gap-1">
-                              <PaymentMethodChip method={record.payment_method} />
-                              <PaymentProviderLabel provider={record.payment_provider} />
+                              <PaymentMethodChip
+                                method={record.payment_method}
+                                active={methodActive}
+                                onClick={
+                                  record.payment_method
+                                    ? () => setPaymentMethodFilter(methodActive ? '' : record.payment_method)
+                                    : undefined
+                                }
+                              />
+                              <PaymentProviderLabel provider={record.payment_provider} className="pl-0.5" />
                             </div>
                           </TableCell>
                           <TableCell className="whitespace-nowrap">
                             <div className="flex flex-col items-start gap-1">
-                              <Badge variant={getStatusVariant(bucket)}>{getStatusLabel(bucket)}</Badge>
+                              <TopUpStatusBadge status={bucket} />
                               <CompletionChip
                                 bucket={bucket}
                                 completionSeconds={record.completion_seconds}
@@ -1146,13 +1281,11 @@ export function TopUps() {
                           </TableCell>
                           <TableCell>
                             {anomalies.length > 0 ? (
-                              <div
-                                className="flex items-center gap-1 max-w-[200px]"
-                                title={anomalies.join('\n')}
-                              >
-                                <Badge variant="warning" className="font-normal text-[11px] truncate max-w-[150px]">
-                                  {anomalies[0]}
-                                </Badge>
+                              <div className="flex items-center gap-1 max-w-[200px]" title={anomalies.join('\n')}>
+                                <span className="inline-flex min-w-0 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 py-0.5 pl-1.5 pr-2 text-[11px] text-amber-700 dark:text-amber-300">
+                                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                                  <span className="truncate max-w-[130px]">{anomalies[0]}</span>
+                                </span>
                                 {anomalies.length > 1 && (
                                   <span className="text-[11px] text-amber-700 dark:text-amber-300 tabular-nums shrink-0">
                                     +{anomalies.length - 1}
@@ -1160,7 +1293,7 @@ export function TopUps() {
                                 )}
                               </div>
                             ) : (
-                              <span className="text-xs text-muted-foreground/60">—</span>
+                              <span className="text-xs text-muted-foreground/50">—</span>
                             )}
                           </TableCell>
                         </TableRow>

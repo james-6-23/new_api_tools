@@ -191,3 +191,35 @@ func TestTopUpAnomalyReasons_AllowsSuccessfulMissingCompleteTime(t *testing.T) {
 		t.Fatalf("successful top-up with nullable complete_time should not be anomalous, got %v", reasons)
 	}
 }
+
+func TestBuildTopUpWhere_PaymentMethodMultiValue(t *testing.T) {
+	installSQLiteForTests(t)
+
+	where, args, _ := buildTopUpWhere(ListTopUpParams{PaymentMethod: "alipay"})
+	if where != "t.payment_method = ?" || len(args) != 1 || args[0] != "alipay" {
+		t.Fatalf("single method should use equality, got %q %v", where, args)
+	}
+
+	where, args, next := buildTopUpWhere(ListTopUpParams{PaymentMethod: " usdt , usdt.trc20,,usdt.bep20,usdt "})
+	if where != "t.payment_method IN (?, ?, ?)" {
+		t.Fatalf("multi method should use IN with deduped values, got %q", where)
+	}
+	if len(args) != 3 || args[0] != "usdt" || args[1] != "usdt.trc20" || args[2] != "usdt.bep20" {
+		t.Fatalf("unexpected args: %v", args)
+	}
+	if next != 4 {
+		t.Fatalf("next placeholder index should be 4, got %d", next)
+	}
+
+	where, args, _ = buildTopUpWhere(ListTopUpParams{PaymentMethod: " , "})
+	if where != "1=1" || len(args) != 0 {
+		t.Fatalf("blank multi value should be ignored, got %q %v", where, args)
+	}
+}
+
+func TestSplitFilterValuesLimit(t *testing.T) {
+	got := splitFilterValues("a,b,c,d", 2)
+	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("limit not applied: %v", got)
+	}
+}

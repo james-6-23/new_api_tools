@@ -1,4 +1,16 @@
+import {
+  CheckCircle2,
+  Clock3,
+  HelpCircle,
+  Hourglass,
+  Timer,
+  TimerOff,
+  XCircle,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react'
 import { cn } from '../lib/utils'
+import { NetworkTag, parsePaymentMethod } from './paymentIcons'
 
 /** 订单状态归一后的中文标签 */
 export function topUpStatusLabel(status: string) {
@@ -54,111 +66,122 @@ export function fmtRelative(ts: number) {
   return fmtDateTime(ts)
 }
 
-interface BrandStyle {
-  label: string
-  dot: string
-  chip: string
+/** 支付方式徽章：品牌图标 + 名称；加密货币显示币种 + 网络 */
+export function PaymentMethodChip({
+  method,
+  className,
+  onClick,
+  active,
+}: {
+  method: string
+  className?: string
+  /** 传入后渲染为按钮（列表中点击即按此方式筛选） */
+  onClick?: () => void
+  active?: boolean
+}) {
+  const info = parsePaymentMethod(method)
+  const content = (
+    <>
+      <info.Icon className="h-4 w-4" />
+      <span className="font-semibold">{info.label}</span>
+      {info.network && <NetworkTag network={info.network} className="-mr-0.5" />}
+    </>
+  )
+  const cls = cn(
+    'inline-flex items-center gap-1.5 rounded-md border py-0.5 pl-1 pr-1.5 text-[11px] leading-4 whitespace-nowrap',
+    info.chip,
+    onClick && 'transition-[box-shadow,filter] hover:brightness-[1.04] hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+    active && 'ring-1 ring-primary/50',
+    className
+  )
+  const title = `${info.description}${info.raw ? `\npayment_method = ${info.raw}` : ''}${onClick ? '\n点击按此支付方式筛选' : ''}`
+  if (onClick) {
+    return (
+      <button type="button" onClick={onClick} className={cls} title={title}>
+        {content}
+      </button>
+    )
+  }
+  return (
+    <span className={cls} title={title}>
+      {content}
+    </span>
+  )
 }
 
-const BRAND_STYLES: Record<string, BrandStyle> = {
-  alipay: {
-    label: '支付宝',
-    dot: 'bg-sky-500',
-    chip: 'border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-300',
-  },
-  wxpay: {
-    label: '微信支付',
+/** 支付渠道（provider）：小图标 + 名称 */
+export function PaymentProviderLabel({ provider, className }: { provider: string; className?: string }) {
+  const info = parsePaymentMethod(provider)
+  return (
+    <span
+      className={cn('inline-flex items-center gap-1 text-[11px] text-muted-foreground whitespace-nowrap', className)}
+      title={provider ? `payment_provider = ${provider}` : '未记录支付渠道'}
+    >
+      {provider ? (
+        <>
+          <span className="text-muted-foreground/60">via</span>
+          <info.Icon className="h-3 w-3 opacity-90" />
+          {info.label}
+        </>
+      ) : (
+        <span className="text-muted-foreground/60">未知渠道</span>
+      )}
+    </span>
+  )
+}
+
+const STATUS_STYLES: Record<string, { icon: LucideIcon; cls: string; dot: string }> = {
+  success: {
+    icon: CheckCircle2,
+    cls: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
     dot: 'bg-emerald-500',
-    chip: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
   },
-  wechat: {
-    label: '微信支付',
-    dot: 'bg-emerald-500',
-    chip: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
-  },
-  qqpay: {
-    label: 'QQ 钱包',
-    dot: 'bg-cyan-500',
-    chip: 'border-cyan-500/25 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300',
-  },
-  stripe: {
-    label: 'Stripe',
-    dot: 'bg-[#635BFF]',
-    chip: 'border-[#635BFF]/30 bg-[#635BFF]/10 text-[#4f46e5] dark:text-[#a5a1ff]',
-  },
-  creem: {
-    label: 'Creem',
+  pending: {
+    icon: Clock3,
+    cls: 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300',
     dot: 'bg-amber-500',
-    chip: 'border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300',
   },
-  waffo: {
-    label: 'Waffo',
-    dot: 'bg-blue-500',
-    chip: 'border-blue-500/25 bg-blue-500/10 text-blue-700 dark:text-blue-300',
+  failed: {
+    icon: XCircle,
+    cls: 'border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-300',
+    dot: 'bg-rose-500',
   },
-  waffo_pancake: {
-    label: 'Waffo Pancake',
-    dot: 'bg-orange-500',
-    chip: 'border-orange-500/25 bg-orange-500/10 text-orange-700 dark:text-orange-300',
+  expired: {
+    icon: TimerOff,
+    cls: 'border-zinc-500/25 bg-zinc-500/10 text-zinc-600 dark:text-zinc-300',
+    dot: 'bg-zinc-400',
   },
-  epay: {
-    label: '易支付',
-    dot: 'bg-violet-500',
-    chip: 'border-violet-500/25 bg-violet-500/10 text-violet-700 dark:text-violet-300',
-  },
-  balance: {
-    label: '余额',
-    dot: 'bg-slate-500',
-    chip: 'border-slate-500/25 bg-slate-500/10 text-slate-700 dark:text-slate-300',
+  unknown: {
+    icon: HelpCircle,
+    cls: 'border-border bg-muted/50 text-muted-foreground',
+    dot: 'bg-zinc-400',
   },
 }
 
-const FALLBACK_STYLE: BrandStyle = {
-  label: '',
-  dot: 'bg-zinc-400',
-  chip: 'border-border bg-muted/40 text-muted-foreground',
+/** 状态圆点色（筛选条等处使用） */
+export function topUpStatusDot(status: string) {
+  return (STATUS_STYLES[status] || STATUS_STYLES.unknown).dot
 }
 
-export function paymentBrand(key: string): BrandStyle {
-  const k = (key || '').toLowerCase().trim()
-  const s = BRAND_STYLES[k]
-  if (s) return s
-  return { ...FALLBACK_STYLE, label: key || '未知' }
-}
-
-/** 支付方式徽章（支付宝/微信/Stripe 等品牌色） */
-export function PaymentMethodChip({ method, className }: { method: string; className?: string }) {
-  const s = paymentBrand(method)
+/** 订单状态徽章：图标 + 文案 */
+export function TopUpStatusBadge({ status, className }: { status: string; className?: string }) {
+  const s = STATUS_STYLES[status] || STATUS_STYLES.unknown
+  const Icon = s.icon
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap',
-        s.chip,
+        'inline-flex items-center gap-1 rounded-full border py-0.5 pl-1.5 pr-2 text-[11px] font-medium leading-4 whitespace-nowrap',
+        s.cls,
         className
       )}
-      title={method ? `payment_method = ${method}` : '未记录支付方式'}
     >
-      <span className={cn('h-1.5 w-1.5 rounded-full shrink-0', s.dot)} />
-      {s.label}
+      <Icon className="h-3 w-3" />
+      {topUpStatusLabel(status)}
     </span>
   )
 }
 
-/** 支付渠道（provider）文字 + 品牌色点 */
-export function PaymentProviderLabel({ provider, className }: { provider: string; className?: string }) {
-  const s = paymentBrand(provider)
-  return (
-    <span
-      className={cn('inline-flex items-center gap-1.5 text-[11px] text-muted-foreground', className)}
-      title={provider ? `payment_provider = ${provider}` : '未记录支付渠道'}
-    >
-      <span className={cn('h-1.5 w-1.5 rounded-full shrink-0 opacity-70', s.dot)} />
-      {provider ? s.label : '未知渠道'}
-    </span>
-  )
-}
-
-/** 到账耗时 / 滞留时长胶囊 */
+/** 到账耗时 / 滞留时长 */
 export function CompletionChip({
   bucket,
   completionSeconds,
@@ -171,18 +194,20 @@ export function CompletionChip({
   if (bucket === 'success' && completionSeconds > 0) {
     const fast = completionSeconds <= 60
     const slow = completionSeconds > 600
+    const Icon = fast ? Zap : Timer
     return (
       <span
         className={cn(
-          'inline-flex items-center rounded px-1.5 py-px text-[10px] font-medium tabular-nums',
+          'inline-flex items-center gap-0.5 text-[10.5px] tabular-nums whitespace-nowrap',
           fast
-            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+            ? 'text-emerald-600 dark:text-emerald-400'
             : slow
-              ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
-              : 'bg-muted text-muted-foreground'
+              ? 'text-amber-600 dark:text-amber-400'
+              : 'text-muted-foreground'
         )}
         title="从下单到支付完成的耗时"
       >
+        <Icon className="h-3 w-3" />
         {fmtDuration(completionSeconds)}到账
       </span>
     )
@@ -192,9 +217,10 @@ export function CompletionChip({
     if (age < 1800) return null
     return (
       <span
-        className="inline-flex items-center rounded px-1.5 py-px text-[10px] font-medium tabular-nums bg-amber-500/10 text-amber-700 dark:text-amber-300"
+        className="inline-flex items-center gap-0.5 text-[10.5px] font-medium tabular-nums whitespace-nowrap text-amber-600 dark:text-amber-400"
         title="订单创建至今仍未完成"
       >
+        <Hourglass className="h-3 w-3" />
         滞留 {fmtDuration(age)}
       </span>
     )

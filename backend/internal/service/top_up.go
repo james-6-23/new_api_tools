@@ -209,6 +209,33 @@ func topUpSelectColumns() string {
 		END as completion_seconds`, topUpPaymentProviderExpr("t"), topUpStatusBucketSQL("t.status"))
 }
 
+// maxPaymentMethodFilterValues 限制 payment_method 多选的取值个数，避免超长 IN 列表。
+const maxPaymentMethodFilterValues = 50
+
+// splitFilterValues 把逗号分隔的筛选值拆成去重、去空白后的列表（保持原顺序）。
+func splitFilterValues(raw string, limit int) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	out := []string{}
+	for _, part := range strings.Split(raw, ",") {
+		v := strings.TrimSpace(part)
+		if v == "" {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
 // buildTopUpWhere translates filter params into a parameterised WHERE clause.
 // Returns the WHERE body (without the leading "WHERE"), the corresponding args,
 // and the next placeholder index that the caller should use for additional args
@@ -255,10 +282,19 @@ func buildTopUpWhere(params ListTopUpParams) (string, []interface{}, int) {
 		}
 	}
 
-	if params.PaymentMethod != "" {
+	if methods := splitFilterValues(params.PaymentMethod, maxPaymentMethodFilterValues); len(methods) == 1 {
 		where = append(where, fmt.Sprintf("t.payment_method = %s", db.Placeholder(argIdx)))
-		args = append(args, params.PaymentMethod)
+		args = append(args, methods[0])
 		argIdx++
+	} else if len(methods) > 1 {
+		// 逗号分隔多选：前端按币种/法币分组（如「全部 USDT」= usdt,usdt.trc20,usdt.bep20）
+		ph := make([]string, len(methods))
+		for i, m := range methods {
+			ph[i] = db.Placeholder(argIdx)
+			args = append(args, m)
+			argIdx++
+		}
+		where = append(where, fmt.Sprintf("t.payment_method IN (%s)", strings.Join(ph, ", ")))
 	}
 
 	if params.PaymentProvider != "" {

@@ -35,6 +35,7 @@ import {
   fmtUSD,
   topUpStatusLabel,
   topUpStatusVariant,
+  TopUpStatusBadge,
 } from './topUpShared'
 
 export interface TopUpRecordLite {
@@ -219,7 +220,7 @@ export function TopUpDetailSheet({ topUpId, preview, open, onOpenChange, onFilte
             {record && (
               <>
                 <span className="font-mono text-sm text-muted-foreground tabular-nums">#{record.id}</span>
-                <Badge variant={topUpStatusVariant(bucket)}>{topUpStatusLabel(bucket)}</Badge>
+                <TopUpStatusBadge status={bucket} />
                 {data?.user_stats.is_first_payment && (
                   <Badge variant="default" className="gap-1">
                     <Sparkles className="h-3 w-3" />
