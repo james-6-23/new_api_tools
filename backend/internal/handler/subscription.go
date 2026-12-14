@@ -16,6 +16,7 @@ func RegisterSubscriptionRoutes(r *gin.RouterGroup) {
 		g.GET("/overview", GetSubscriptionOverviewHandler)
 		g.GET("/plans", ListSubscriptionPlansHandler)
 		g.GET("/orders", ListSubscriptionOrdersHandler)
+		g.GET("/payment-methods", ListSubscriptionPaymentMethodsHandler)
 		g.GET("/active", ListUserSubscriptionsHandler)
 		g.GET("/trends", GetSubscriptionTrendsHandler)
 	}
@@ -58,6 +59,16 @@ func ListSubscriptionOrdersHandler(c *gin.Context) {
 
 	svc := service.NewSubscriptionService()
 	data, err := svc.ListOrders(params)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.ErrorResp("QUERY_ERROR", err.Error(), ""))
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
+}
+
+func ListSubscriptionPaymentMethodsHandler(c *gin.Context) {
+	svc := service.NewSubscriptionService()
+	data, err := svc.ListOrderPaymentMethods()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.ErrorResp("QUERY_ERROR", err.Error(), ""))
 		return

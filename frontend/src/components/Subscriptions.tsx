@@ -25,6 +25,8 @@ import { Skeleton, TableSkeleton } from './ui/skeleton'
 import { PageHeader, FilterToolbar, EmptyState, PaginationBar } from './ui/page-shell'
 import { ThemedEChart, ChartThemeTokens } from './ui/echart-box'
 import { cn } from '../lib/utils'
+import { PaymentMethodChip, PaymentProviderLabel } from './topUpShared'
+import { PaymentMethodPicker } from './PaymentMethodPicker'
 
 interface SubscriptionOverview {
   supported: boolean
@@ -162,6 +164,8 @@ export function Subscriptions() {
   const [orderPageSize, setOrderPageSize] = useState(20)
   const [orderStatus, setOrderStatus] = useState('')
   const [orderPlanId, setOrderPlanId] = useState('')
+  const [orderMethod, setOrderMethod] = useState('')
+  const [orderMethods, setOrderMethods] = useState<string[]>([])
   const [orderSearchInput, setOrderSearchInput] = useState('')
   const [orderSearch, setOrderSearch] = useState('')
 
@@ -222,6 +226,7 @@ export function Subscriptions() {
       })
       if (orderStatus) params.set('status', orderStatus)
       if (orderPlanId) params.set('plan_id', orderPlanId)
+      if (orderMethod) params.set('payment_method', orderMethod)
       if (orderSearch) params.set('search', orderSearch)
 
       const res = await fetch(`${apiUrl}/api/subscriptions/orders?${params.toString()}`, {
@@ -235,7 +240,21 @@ export function Subscriptions() {
     } finally {
       setLoadingOrders(false)
     }
-  }, [apiUrl, headers, orderPage, orderPageSize, orderPlanId, orderSearch, orderStatus, token])
+  }, [apiUrl, headers, orderMethod, orderPage, orderPageSize, orderPlanId, orderSearch, orderStatus, token])
+
+  // 订阅订单出现过的支付方式（筛选下拉用）
+  useEffect(() => {
+    if (!token) return
+    fetch(`${apiUrl}/api/subscriptions/payment-methods`, { headers })
+      .then((r) => r.json())
+      .then((res) => setOrderMethods(res.success && Array.isArray(res.data) ? res.data : []))
+      .catch(() => setOrderMethods([]))
+  }, [apiUrl, headers, token])
+
+  const filterOrdersByMethod = (method: string) => {
+    setOrderMethod((prev) => (prev === method ? '' : method))
+    setOrderPage(1)
+  }
 
   const fetchUserSubs = useCallback(async () => {
     if (!token) return
@@ -536,7 +555,18 @@ export function Subscriptions() {
                   ))}
                 </Select>
 
-                {(orderSearch || orderStatus || orderPlanId) && (
+                <PaymentMethodPicker
+                  value={orderMethod}
+                  onChange={(v) => {
+                    setOrderMethod(v)
+                    setOrderPage(1)
+                  }}
+                  options={orderMethods}
+                  placeholder="全部支付方式"
+                  className="w-[168px]"
+                />
+
+                {(orderSearch || orderStatus || orderPlanId || orderMethod) && (
                   <Button
                     type="button"
                     variant="ghost"
@@ -546,6 +576,7 @@ export function Subscriptions() {
                       setOrderSearch('')
                       setOrderStatus('')
                       setOrderPlanId('')
+                      setOrderMethod('')
                       setOrderPage(1)
                     }}
                     className="h-8 px-2.5 text-xs text-muted-foreground"
@@ -603,9 +634,23 @@ export function Subscriptions() {
                           <TableCell className="text-right font-mono text-xs font-semibold tabular-nums">
                             {o.currency || 'USD'} {o.money.toFixed(2)}
                           </TableCell>
-                          <TableCell className="text-xs font-mono text-muted-foreground">
-                            {[o.payment_method, o.payment_provider].filter(Boolean).join(' / ') ||
-                              '-'}
+                          <TableCell className="whitespace-nowrap">
+                            {o.payment_method || o.payment_provider ? (
+                              <div className="flex flex-col items-start gap-1">
+                                <PaymentMethodChip
+                                  method={o.payment_method}
+                                  active={!!o.payment_method && orderMethod === o.payment_method}
+                                  onClick={
+                                    o.payment_method ? () => filterOrdersByMethod(o.payment_method) : undefined
+                                  }
+                                />
+                                {o.payment_provider && o.payment_provider !== o.payment_method && (
+                                  <PaymentProviderLabel provider={o.payment_provider} className="pl-0.5" />
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-xs text-muted-foreground/60">—</span>
+                            )}
                           </TableCell>
                           <TableCell>
                             {o.status_bucket === 'paid' ? (

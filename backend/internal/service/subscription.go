@@ -267,9 +267,15 @@ func (s *SubscriptionService) ListOrders(params SubscriptionOrderParams) (map[st
 		conditions = append(conditions, "o.plan_id = ?")
 		args = append(args, params.PlanID)
 	}
-	if pm := strings.TrimSpace(params.PaymentMethod); pm != "" {
+	// 支持逗号分隔多选（如「全部 USDT」= usdt,usdt.trc20,usdt.bep20）
+	if methods := splitFilterValues(params.PaymentMethod, maxPaymentMethodFilterValues); len(methods) == 1 {
 		conditions = append(conditions, "o.payment_method = ?")
-		args = append(args, pm)
+		args = append(args, methods[0])
+	} else if len(methods) > 1 {
+		conditions = append(conditions, "o.payment_method IN (?"+strings.Repeat(", ?", len(methods)-1)+")")
+		for _, m := range methods {
+			args = append(args, m)
+		}
 	}
 	switch strings.ToLower(strings.TrimSpace(params.Status)) {
 	case "paid", "success":
@@ -367,6 +373,29 @@ func (s *SubscriptionService) ListOrders(params SubscriptionOrderParams) (map[st
 		"page_size":   params.PageSize,
 		"total_pages": totalPages,
 	}, nil
+}
+
+// ListOrderPaymentMethods returns distinct non-empty payment_method values of subscription_orders.
+func (s *SubscriptionService) ListOrderPaymentMethods() ([]string, error) {
+	caps := DetectSchemaCapabilities(s.db, s.db)
+	if !caps.Subscriptions {
+		return []string{}, nil
+	}
+	rows, err := s.db.Query(`
+		SELECT DISTINCT payment_method
+		FROM subscription_orders
+		WHERE payment_method IS NOT NULL AND payment_method <> ''
+		ORDER BY payment_method`)
+	if err != nil {
+		return nil, err
+	}
+	methods := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if m := strings.TrimSpace(fmt.Sprintf("%v", r["payment_method"])); m != "" {
+			methods = append(methods, m)
+		}
+	}
+	return methods, nil
 }
 
 type UserSubscriptionParams struct {
