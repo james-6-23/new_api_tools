@@ -464,7 +464,7 @@ export function ChannelMonitor() {
           subValue={totals.disabled > 0 ? `${totals.disabled} 个已禁用` : '全部在线'}
           icon={Server}
           color="indigo"
-          className={cn(channelStatusFilter === 'disabled' && 'border-foreground/40 bg-accent/30')}
+          className={cn(channelStatusFilter === 'disabled' && 'border-primary/50 ring-1 ring-primary/20 bg-primary/[0.03] hover:border-primary/60')}
           onClick={() =>
             setChannelStatusFilter((prev) => (prev === 'disabled' ? 'all' : 'disabled'))
           }
@@ -476,7 +476,7 @@ export function ChannelMonitor() {
           subValue={`${currentWindowLabel}请求 ${totals.reqs.toLocaleString('zh-CN')}`}
           icon={CheckCircle2}
           color={channels.length > 0 && totals.active === 0 ? 'red' : 'emerald'}
-          className={cn(channelStatusFilter === 'active' && 'border-foreground/40 bg-accent/30')}
+          className={cn(channelStatusFilter === 'active' && 'border-primary/50 ring-1 ring-primary/20 bg-primary/[0.03] hover:border-primary/60')}
           onClick={() =>
             setChannelStatusFilter((prev) => (prev === 'active' ? 'all' : 'active'))
           }

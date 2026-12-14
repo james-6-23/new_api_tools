@@ -249,7 +249,6 @@ export function TrendChart({ data, period, loading, totalRequests }: TrendChartP
 
   return (
     <Card className="flex flex-col h-full overflow-hidden relative">
-      <div className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-indigo-500/70 via-sky-500/50 to-emerald-500/70" />
       <CardHeader className="pb-2 flex-row items-center justify-between space-y-0">
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-indigo-500/20 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300">

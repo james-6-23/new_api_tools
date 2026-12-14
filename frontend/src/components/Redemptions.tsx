@@ -370,7 +370,7 @@ export function Redemptions({ onOpenGenerator }: RedemptionsProps = {}) {
             subValue={`面值 ${formatQuota(statistics?.unused_quota || 0)}`}
             icon={CheckCircle2}
             color="emerald"
-            className={cn(statusFilter === 'unused' && 'border-foreground/40 bg-accent/30')}
+            className={cn(statusFilter === 'unused' && 'border-primary/50 ring-1 ring-primary/20 bg-primary/[0.03] hover:border-primary/60')}
             onClick={() => handleToggleStatus('unused')}
           />
           <StatCard
@@ -379,7 +379,7 @@ export function Redemptions({ onOpenGenerator }: RedemptionsProps = {}) {
             subValue={`面值 ${formatQuota(statistics?.used_quota || 0)}`}
             icon={Ticket}
             color="gray"
-            className={cn(statusFilter === 'used' && 'border-foreground/40 bg-accent/30')}
+            className={cn(statusFilter === 'used' && 'border-primary/50 ring-1 ring-primary/20 bg-primary/[0.03] hover:border-primary/60')}
             onClick={() => handleToggleStatus('used')}
           />
           <StatCard
@@ -388,7 +388,7 @@ export function Redemptions({ onOpenGenerator }: RedemptionsProps = {}) {
             subValue={`面值 ${formatQuota(statistics?.expired_quota || 0)}`}
             icon={XCircle}
             color="red"
-            className={cn(statusFilter === 'expired' && 'border-foreground/40 bg-accent/30')}
+            className={cn(statusFilter === 'expired' && 'border-primary/50 ring-1 ring-primary/20 bg-primary/[0.03] hover:border-primary/60')}
             onClick={() => handleToggleStatus('expired')}
           />
         </div>

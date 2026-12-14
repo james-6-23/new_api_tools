@@ -231,7 +231,7 @@ export function TopUpAudit({ active, onOpenOrder }: Props) {
 
   const summary = anomalies?.summary
   const toggleCategory = (cat: AnomalyCategory) => setCategory((prev) => (prev === cat ? 'all' : cat))
-  const activeRing = (cat: AnomalyCategory) => category === cat && 'border-foreground/40 bg-accent/30'
+  const activeRing = (cat: AnomalyCategory) => category === cat && 'border-primary/50 ring-1 ring-primary/20 bg-primary/[0.03] hover:border-primary/60'
 
   const filteredItems = useMemo(() => {
     const items = (anomalies?.items || []).filter(

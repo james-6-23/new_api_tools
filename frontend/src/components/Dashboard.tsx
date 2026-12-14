@@ -925,7 +925,6 @@ export function Dashboard({ onNavigate }: DashboardProps) {
         </div>
 
         <Card className="lg:col-span-5 xl:col-span-4 flex flex-col relative overflow-hidden">
-          <div className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-violet-500/75 via-fuchsia-500/50 to-sky-500/70" />
           <CardHeader className="pb-3 flex-row items-center justify-between space-y-0">
             <div className="flex items-center gap-2.5">
               <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-violet-500/20 bg-violet-500/10 text-violet-600 dark:text-violet-300">
@@ -1019,7 +1018,6 @@ export function Dashboard({ onNavigate }: DashboardProps) {
 
       {/* ── Row 4: Top Active Users Bento Leaderboard with Gradient Avatars & Medals ── */}
       <Card className="relative overflow-hidden">
-        <div className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-amber-500/75 via-indigo-500/60 to-emerald-500/70" />
         <CardHeader className="pb-3.5 flex-col sm:flex-row sm:items-center justify-between gap-3 space-y-0">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-amber-500/25 bg-amber-500/15 text-amber-600 dark:text-amber-300">
