@@ -5,6 +5,9 @@ import './index.css'
 import { AuthProvider } from './contexts/AuthContext'
 import { ThemeProvider } from './contexts/ThemeContext'
 import { ToastProvider } from './components'
+import { installStaleChunkHandler } from './lib/lazyWithReload'
+
+installStaleChunkHandler()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

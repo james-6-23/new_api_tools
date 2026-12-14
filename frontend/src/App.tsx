@@ -1,48 +1,50 @@
-import { useState, useEffect, lazy, Suspense } from 'react'
+import { useState, useEffect, Suspense } from 'react'
 import { Login, Layout, TabType, Dashboard } from './components'
 import { useAuth } from './contexts/AuthContext'
 import { InspectorProvider } from './contexts/InspectorContext'
 import { WarmupScreen } from './components/WarmupScreen'
 import { VALID_TABS } from './lib/navigation'
 import { Skeleton } from './components/ui/skeleton'
+import { lazyWithReload } from './lib/lazyWithReload'
+import { ChunkErrorBoundary } from './components/ChunkErrorBoundary'
 
 // 懒加载非首屏模块，降低首屏体积
-const TopUps = lazy(() => import('./components/TopUps').then((m) => ({ default: m.TopUps })))
-const RedemptionCenter = lazy(() =>
+const TopUps = lazyWithReload(() => import('./components/TopUps').then((m) => ({ default: m.TopUps })))
+const RedemptionCenter = lazyWithReload(() =>
   import('./components/RedemptionCenter').then((m) => ({ default: m.RedemptionCenter }))
 )
-const Analytics = lazy(() =>
+const Analytics = lazyWithReload(() =>
   import('./components/Analytics').then((m) => ({ default: m.Analytics }))
 )
-const UserManagement = lazy(() =>
+const UserManagement = lazyWithReload(() =>
   import('./components/UserManagement').then((m) => ({ default: m.UserManagement }))
 )
-const RealtimeRanking = lazy(() =>
+const RealtimeRanking = lazyWithReload(() =>
   import('./components/RealtimeRanking').then((m) => ({ default: m.RealtimeRanking }))
 )
-const IPAnalysis = lazy(() =>
+const IPAnalysis = lazyWithReload(() =>
   import('./components/IPAnalysis').then((m) => ({ default: m.IPAnalysis }))
 )
-const AutoGroup = lazy(() =>
+const AutoGroup = lazyWithReload(() =>
   import('./components/AutoGroup').then((m) => ({ default: m.AutoGroup }))
 )
-const Tokens = lazy(() => import('./components/Tokens').then((m) => ({ default: m.Tokens })))
-const ChannelMonitor = lazy(() =>
+const Tokens = lazyWithReload(() => import('./components/Tokens').then((m) => ({ default: m.Tokens })))
+const ChannelMonitor = lazyWithReload(() =>
   import('./components/ChannelMonitor').then((m) => ({ default: m.ChannelMonitor }))
 )
-const CheckinAnalytics = lazy(() =>
+const CheckinAnalytics = lazyWithReload(() =>
   import('./components/CheckinAnalytics').then((m) => ({ default: m.CheckinAnalytics }))
 )
-const TaskLogs = lazy(() =>
+const TaskLogs = lazyWithReload(() =>
   import('./components/TaskLogs').then((m) => ({ default: m.TaskLogs }))
 )
-const PerfObservability = lazy(() =>
+const PerfObservability = lazyWithReload(() =>
   import('./components/PerfObservability').then((m) => ({ default: m.PerfObservability }))
 )
-const NativeAuditLogs = lazy(() =>
+const NativeAuditLogs = lazyWithReload(() =>
   import('./components/NativeAuditLogs').then((m) => ({ default: m.NativeAuditLogs }))
 )
-const Subscriptions = lazy(() =>
+const Subscriptions = lazyWithReload(() =>
   import('./components/Subscriptions').then((m) => ({ default: m.Subscriptions }))
 )
 
@@ -199,22 +201,24 @@ function App() {
   return (
     <InspectorProvider>
       <Layout activeTab={activeTab} onTabChange={setActiveTab} onLogout={logout}>
-        <Suspense
-          fallback={
-            <div className="space-y-4">
-              <Skeleton className="h-8 w-48" />
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <Skeleton className="h-24" />
-                <Skeleton className="h-24" />
-                <Skeleton className="h-24" />
-                <Skeleton className="h-24" />
+        <ChunkErrorBoundary key={activeTab}>
+          <Suspense
+            fallback={
+              <div className="space-y-4">
+                <Skeleton className="h-8 w-48" />
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <Skeleton className="h-24" />
+                  <Skeleton className="h-24" />
+                  <Skeleton className="h-24" />
+                  <Skeleton className="h-24" />
+                </div>
+                <Skeleton className="h-80" />
               </div>
-              <Skeleton className="h-80" />
-            </div>
-          }
-        >
-          {renderContent()}
-        </Suspense>
+            }
+          >
+            {renderContent()}
+          </Suspense>
+        </ChunkErrorBoundary>
       </Layout>
     </InspectorProvider>
   )
