@@ -84,6 +84,7 @@ func main() {
 
 		// Phase 2.1: Basic modules
 		handler.RegisterRedemptionRoutes(api)
+		handler.RegisterRedemptionMonitorRoutes(api)
 		handler.RegisterTopUpRoutes(api)
 		handler.RegisterTopUpAnalyticsRoutes(api)
 		handler.RegisterStorageRoutes(api)
@@ -126,6 +127,10 @@ func main() {
 	stopIPEnforce := make(chan struct{})
 	go backgroundEnforceIPRecording(stopIPEnforce)
 
+	// Redemption monitor: detect bursts of code redemptions and push webhook alerts
+	stopRedemptionMonitor := make(chan struct{})
+	go service.StartRedemptionMonitorLoop(stopRedemptionMonitor)
+
 	// ========== 8. Start server with graceful shutdown ==========
 	srv := &http.Server{
 		Addr:         cfg.ServerAddr(),
@@ -152,6 +157,7 @@ func main() {
 
 	// Stop background tasks
 	close(stopIPEnforce)
+	close(stopRedemptionMonitor)
 
 	// Give the server 10 seconds to finish processing requests
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

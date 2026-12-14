@@ -170,10 +170,10 @@ export const NAV_ITEMS: NavItem[] = [
   {
     id: 'redemptions',
     label: '兑换码管理',
-    description: '批量生成固定/随机额度兑换码、核销筛选与历史批次',
+    description: '批量生成固定/随机额度兑换码、核销筛选、历史批次与异常兑换监控',
     group: 'billing',
     icon: Ticket,
-    keywords: ['redemption', 'code', 'coupon', 'generator', '兑换码', '卡密'],
+    keywords: ['redemption', 'code', 'coupon', 'generator', 'monitor', 'webhook', '兑换码', '卡密', '兑换监控', '告警'],
   },
   {
     id: 'checkins',

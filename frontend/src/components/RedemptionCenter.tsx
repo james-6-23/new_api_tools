@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
-import { Ticket, Plus, Clock } from 'lucide-react'
+import { Ticket, Plus, Clock, ShieldAlert } from 'lucide-react'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs'
 import { Generator } from './Generator'
 import { Redemptions } from './Redemptions'
 import { History } from './History'
+import { RedemptionMonitor } from './RedemptionMonitor'
 
-type View = 'manage' | 'generator' | 'history'
+type View = 'manage' | 'generator' | 'history' | 'monitor'
 
-const validViews: View[] = ['manage', 'generator', 'history']
+const validViews: View[] = ['manage', 'generator', 'history', 'monitor']
 
 function getInitialView(): View {
   const view = new URLSearchParams(window.location.search).get('view')
@@ -60,6 +61,10 @@ export function RedemptionCenter() {
             <Clock className="h-3.5 w-3.5" />
             生成记录
           </TabsTrigger>
+          <TabsTrigger value="monitor" className="gap-1.5">
+            <ShieldAlert className="h-3.5 w-3.5" />
+            兑换监控
+          </TabsTrigger>
         </TabsList>
       </div>
 
@@ -71,6 +76,9 @@ export function RedemptionCenter() {
       </TabsContent>
       <TabsContent value="history" className="mt-0">
         <History />
+      </TabsContent>
+      <TabsContent value="monitor" className="mt-0">
+        <RedemptionMonitor />
       </TabsContent>
     </Tabs>
   )
