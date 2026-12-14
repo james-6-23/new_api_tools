@@ -18,6 +18,7 @@ import {
     Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle,
 } from './ui/sheet'
 import { cn, isCloudflareIp } from '../lib/utils'
+import { ModelIcon, ModelName } from './modelIcons'
 
 // ── 类型定义 ──────────────────────────────────────────
 
@@ -890,7 +891,7 @@ export function UserAnalysisDialog({
                                                         <RankRow
                                                             key={m.model_name}
                                                             rank={idx + 1}
-                                                            label={<span className="truncate font-medium" title={m.model_name}>{m.model_name}</span>}
+                                                            label={<ModelName model={m.model_name} textClassName="font-medium" />}
                                                             count={m.requests}
                                                             percent={pct}
                                                             barClass="bg-gradient-to-r from-indigo-500 to-violet-500"
@@ -1116,15 +1117,20 @@ export function UserAnalysisDialog({
                                                                     </span>
                                                                 </td>
                                                                 <td className="max-w-[200px] px-2 py-2" title={l.upstream_request_id ? `${l.model_name} · UpstreamReq: ${l.upstream_request_id}` : l.model_name}>
-                                                                    <div className="flex items-center gap-1.5">
-                                                                        <span className="truncate font-medium">{l.model_name || '-'}</span>
-                                                                        {failed && <span className="shrink-0 rounded bg-rose-500/10 px-1 text-[10px] text-rose-600 dark:text-rose-400">失败</span>}
-                                                                    </div>
-                                                                    {(l.token_name || l.channel_name) && (
-                                                                        <div className="truncate text-[10px] text-muted-foreground">
-                                                                            {[l.token_name && `令牌 ${l.token_name}`, l.channel_name].filter(Boolean).join(' · ')}
+                                                                    <div className="flex items-center gap-2 min-w-0">
+                                                                        <ModelIcon model={l.model_name} className="h-5 w-5" />
+                                                                        <div className="min-w-0 flex-1">
+                                                                            <div className="flex items-center gap-1.5">
+                                                                                <span className="truncate font-medium">{l.model_name || '-'}</span>
+                                                                                {failed && <span className="shrink-0 rounded bg-rose-500/10 px-1 text-[10px] text-rose-600 dark:text-rose-400">失败</span>}
+                                                                            </div>
+                                                                            {(l.token_name || l.channel_name) && (
+                                                                                <div className="truncate text-[10px] text-muted-foreground">
+                                                                                    {[l.token_name && `令牌 ${l.token_name}`, l.channel_name].filter(Boolean).join(' · ')}
+                                                                                </div>
+                                                                            )}
                                                                         </div>
-                                                                    )}
+                                                                    </div>
                                                                 </td>
                                                                 <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-muted-foreground" title={`输入 ${l.prompt_tokens} / 输出 ${l.completion_tokens}`}>
                                                                     {formatCompact(l.prompt_tokens)}<span className="text-muted-foreground/50"> / </span>{formatCompact(l.completion_tokens)}

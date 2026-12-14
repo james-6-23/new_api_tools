@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { useInspector } from '../contexts/InspectorContext'
 import { useToast } from './Toast'
-import { cn } from '../lib/utils'
+import { cn, escapeHtml } from '../lib/utils'
 import {
   RefreshCw,
   Trash2,
@@ -41,6 +41,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from './ui/dialog'
+import { ModelName, getModelIconUrl } from './modelIcons'
 
 interface UserRanking {
   user_id: number
@@ -641,6 +642,11 @@ export function Analytics() {
         m.model_name.length > 22 ? `${m.model_name.slice(0, 20)}…` : m.model_name
       )
       const fullNames = topChartModels.map((m) => m.model_name)
+      const iconUrls = fullNames.map((n) => getModelIconUrl(n, tokens.axisText))
+      const iconRich: Record<string, { backgroundColor: { image: string }; width: number; height: number }> = {}
+      iconUrls.forEach((url, i) => {
+        if (url) iconRich[`i${i}`] = { backgroundColor: { image: url }, width: 12, height: 12 }
+      })
       const reqs = topChartModels.map((m) => m.total_requests)
       const rates = topChartModels.map((m) => Number(m.success_rate.toFixed(1)))
 
@@ -657,7 +663,7 @@ export function Analytics() {
             const item = topChartModels[idx]
             if (!item) return ''
             return [
-              `<div style="font-family:ui-monospace,monospace;font-weight:600;margin-bottom:4px">${fullNames[idx]}</div>`,
+              `<div style="display:flex;align-items:center;gap:6px;font-family:ui-monospace,monospace;font-weight:600;margin-bottom:4px">${iconUrls[idx] ? `<img src="${iconUrls[idx]}" style="width:14px;height:14px" />` : ''}${escapeHtml(fullNames[idx])}</div>`,
               `<div style="display:flex;justify-content:space-between;gap:16px"><span>总请求</span><strong style="font-variant-numeric:tabular-nums">${item.total_requests.toLocaleString('zh-CN')}</strong></div>`,
               `<div style="display:flex;justify-content:space-between;gap:16px"><span>成功率</span><strong style="font-variant-numeric:tabular-nums">${item.success_rate.toFixed(1)}%</strong></div>`,
               `<div style="display:flex;justify-content:space-between;gap:16px"><span>失败 / 空回复</span><strong style="font-variant-numeric:tabular-nums">${item.failure_count.toLocaleString('zh-CN')} / ${item.empty_count.toLocaleString('zh-CN')}</strong></div>`,
@@ -680,6 +686,9 @@ export function Analytics() {
             fontSize: 11,
             rotate: names.length > 6 ? 22 : 0,
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            formatter: (value: string, index: number) =>
+              iconUrls[index] ? `{i${index}|} ${value}` : value,
+            rich: iconRich,
           },
           axisLine: { lineStyle: { color: tokens.splitLine } },
           axisTick: { show: false },
@@ -1260,11 +1269,8 @@ export function Analytics() {
 
                 return (
                   <TableRow key={model.model_name}>
-                    <TableCell
-                      className="font-mono text-xs font-medium max-w-[280px] truncate"
-                      title={model.model_name}
-                    >
-                      {model.model_name}
+                    <TableCell className="font-mono text-xs font-medium max-w-[280px]">
+                      <ModelName model={model.model_name} />
                     </TableCell>
                     <TableCell className="text-right font-mono text-xs tabular-nums">
                       {formatNumber(model.total_requests)}

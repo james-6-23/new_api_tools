@@ -117,3 +117,13 @@ export function isCloudflareIp(ip: string): boolean {
     }
   })
 }
+
+/** 转义 HTML 特殊字符，用于拼接 ECharts tooltip 等 HTML 字符串。 */
+export function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}

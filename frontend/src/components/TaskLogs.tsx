@@ -48,6 +48,7 @@ import {
 } from './ui/sheet'
 import { StatCard } from './StatCard'
 import { cn } from '../lib/utils'
+import { ModelName } from './modelIcons'
 
 interface TaskRecord {
   id: number
@@ -874,9 +875,10 @@ export function TaskLogs() {
                           <div className="flex items-center gap-x-4 gap-y-1 flex-wrap text-muted-foreground">
                             <span>
                               模型:{' '}
-                              <code className="font-mono text-foreground">
-                                {log.model_name || '-'}
-                              </code>
+                              <ModelName
+                                model={log.model_name}
+                                className="font-mono text-foreground align-middle"
+                              />
                             </span>
                             <span>
                               令牌:{' '}

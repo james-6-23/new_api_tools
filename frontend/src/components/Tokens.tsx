@@ -30,6 +30,7 @@ import { UserAnalysisDialog } from './UserAnalysisDialog'
 import { TokenBatchDisableDialog } from './TokenBatchDisableDialog'
 import { TokenAnalysisDialog } from './TokenAnalysisDialog'
 import { cn } from '../lib/utils'
+import { ModelName } from './modelIcons'
 
 interface TokenRecord {
   id: number
@@ -771,8 +772,30 @@ export function Tokens() {
                     )}
                   </div>
                   {t.models && (
-                    <div className="col-span-2 text-muted-foreground truncate" title={t.models}>
-                      模型：{t.models}
+                    <div
+                      className="col-span-2 text-muted-foreground flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0"
+                      title={t.models}
+                    >
+                      <span className="shrink-0">模型：</span>
+                      {(() => {
+                        const list = t.models
+                          .split(',')
+                          .map((x) => x.trim())
+                          .filter(Boolean)
+                        return (
+                          <>
+                            {list.slice(0, 4).map((name) => (
+                              <ModelName
+                                key={name}
+                                model={name}
+                                className="font-mono max-w-[160px]"
+                                iconClassName="h-3.5 w-3.5"
+                              />
+                            ))}
+                            {list.length > 4 && <span className="shrink-0">+{list.length - 4}</span>}
+                          </>
+                        )
+                      })()}
                     </div>
                   )}
                   <div className="text-muted-foreground">创建：{formatTimestamp(t.created_time)}</div>

@@ -13,6 +13,7 @@ import {
   Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle,
 } from './ui/sheet'
 import { cn } from '../lib/utils'
+import { ModelName } from './modelIcons'
 
 interface TokenAnalysisData {
   range: { start_time: number; end_time: number; window_seconds: number }
@@ -306,7 +307,7 @@ export function TokenAnalysisDialog({ open, onOpenChange, tokenId, tokenName, on
                 <div className="space-y-1">
                   {data.top_models.map(m => (
                     <div key={m.model_name} className="flex items-center gap-2 text-xs">
-                      <span className="font-mono w-40 truncate" title={m.model_name}>{m.model_name}</span>
+                      <ModelName model={m.model_name} className="font-mono w-40 shrink-0" />
                       <div className="flex-1 h-3.5 rounded bg-muted overflow-hidden">
                         <div className="h-full bg-primary/60 rounded" style={{ width: `${(Number(m.requests) / maxModelReq) * 100}%` }} />
                       </div>
@@ -345,7 +346,7 @@ export function TokenAnalysisDialog({ open, onOpenChange, tokenId, tokenName, on
                               : <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400">成功</span>}
                           </TableCell>
                           <TableCell className="py-1.5 font-mono text-xs max-w-[140px] truncate" title={log.upstream_request_id ? `${log.model_name} · UpstreamReq: ${log.upstream_request_id}` : log.model_name}>
-                            <span>{log.model_name || '-'}</span>
+                            <ModelName model={log.model_name} />
                             {log.upstream_request_id && (
                               <span className="block text-[10px] text-muted-foreground truncate">
                                 req: {log.upstream_request_id}

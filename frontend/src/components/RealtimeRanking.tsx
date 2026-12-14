@@ -72,6 +72,7 @@ import {
   UNBAN_REASONS,
   RISK_FLAG_LABELS,
 } from './UserAnalysisDialog'
+import { ModelName } from './modelIcons'
 
 type WindowKey = '1h' | '3h' | '6h' | '12h' | '24h' | '3d' | '7d'
 type SortKey = 'requests' | 'quota' | 'failure_rate'
@@ -5249,9 +5250,11 @@ export function RealtimeRanking() {
                             }}
                             className="rounded border-border accent-primary"
                           />
-                          <span className="flex-1 truncate font-mono text-foreground">
-                            {model.model_name}
-                          </span>
+                          <ModelName
+                            model={model.model_name}
+                            className="flex-1 font-mono text-foreground"
+                            iconClassName="h-3.5 w-3.5"
+                          />
                           <span className="text-muted-foreground text-[11px] tabular-nums">
                             {model.requests.toLocaleString('zh-CN')}
                           </span>

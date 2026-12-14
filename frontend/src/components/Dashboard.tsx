@@ -30,6 +30,7 @@ import { Skeleton } from './ui/skeleton'
 import { PageHeader, EmptyState } from './ui/page-shell'
 import { TabType } from '../lib/navigation'
 import { cn } from '../lib/utils'
+import { ModelName } from './modelIcons'
 
 type RefreshInterval = 0 | 30 | 60 | 120 | 300
 type PeriodType = '24h' | '3d' | '7d' | '14d'
@@ -979,12 +980,10 @@ export function Dashboard({ onNavigate }: DashboardProps) {
                           <span className="font-mono text-[10px] font-bold text-muted-foreground/80 w-4 shrink-0 tabular-nums">
                             {String(idx + 1).padStart(2, '0')}
                           </span>
-                          <span
-                            className="font-mono font-semibold text-foreground truncate group-hover:text-primary transition-colors"
-                            title={m.model_name}
-                          >
-                            {m.model_name}
-                          </span>
+                          <ModelName
+                            model={m.model_name}
+                            className="font-mono font-semibold text-foreground group-hover:text-primary transition-colors"
+                          />
                         </div>
                         <div className="flex items-center gap-2 shrink-0 tabular-nums">
                           <span className="rounded-md bg-emerald-500/10 border border-emerald-500/15 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-emerald-700 dark:text-emerald-300">

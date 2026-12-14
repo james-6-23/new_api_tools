@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { Skeleton } from './ui/skeleton'
 import { EmptyState } from './ui/page-shell'
 import { cn, isCloudflareIp } from '../lib/utils'
+import { ModelName } from './modelIcons'
 
 interface IPLookupItem {
   user_id: number
@@ -291,7 +292,7 @@ export function IPQuickPeekSheet({
                   <div className="flex flex-wrap gap-1.5">
                     {data.models.slice(0, 12).map((m) => (
                       <Badge key={m.model} variant="secondary" className="font-mono text-xs gap-1.5">
-                        <span>{m.model}</span>
+                        <ModelName model={m.model} iconClassName="h-3.5 w-3.5" />
                         <span className="text-muted-foreground tabular-nums">
                           {m.count.toLocaleString('zh-CN')}
                         </span>

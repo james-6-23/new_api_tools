@@ -31,6 +31,7 @@ import {
 } from './ui/table'
 import { UserAnalysisDialog } from './UserAnalysisDialog'
 import { cn } from '../lib/utils'
+import { ModelName } from './modelIcons'
 
 interface IPLookupItem {
   user_id: number
@@ -410,7 +411,7 @@ export function IPLookup() {
                           variant="outline"
                           className="text-xs font-mono font-normal gap-1.5"
                         >
-                          <span>{m.model}</span>
+                          <ModelName model={m.model} iconClassName="h-3.5 w-3.5" />
                           <span className="text-muted-foreground tabular-nums">
                             {m.count.toLocaleString('zh-CN')}
                           </span>

@@ -33,6 +33,7 @@ import {
 } from './ui/table'
 import { StatCard } from './StatCard'
 import { cn } from '../lib/utils'
+import { ModelName } from './modelIcons'
 
 interface ChannelRecord {
   id: number
@@ -570,7 +571,7 @@ export function ChannelMonitor() {
                             className="inline-flex items-center gap-1 max-w-full rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-1.5 py-0.5 text-[11px]"
                             title={`分组: ${m.groups.join(', ') || '-'}`}
                           >
-                            <code className="font-mono text-foreground truncate">{m.model}</code>
+                            <ModelName model={m.model} className="font-mono text-foreground" iconClassName="h-3.5 w-3.5" title="" />
                             {partial && (
                               <span className="text-muted-foreground shrink-0">
                                 · {m.groups.join('/')}
@@ -954,11 +955,8 @@ export function ChannelMonitor() {
 
                   return (
                     <TableRow key={m.model_name}>
-                      <TableCell
-                        className="font-mono text-xs font-medium max-w-[220px] truncate"
-                        title={m.model_name}
-                      >
-                        {m.model_name}
+                      <TableCell className="font-mono text-xs font-medium max-w-[220px]">
+                        <ModelName model={m.model_name} />
                       </TableCell>
                       <TableCell className="text-right text-xs font-mono tabular-nums">
                         {total.toLocaleString('zh-CN')}
@@ -1128,11 +1126,8 @@ export function ChannelMonitor() {
                               {meta.label}
                             </Badge>
                           </TableCell>
-                          <TableCell
-                            className="font-mono text-xs max-w-[140px] truncate"
-                            title={s.model_name}
-                          >
-                            {s.model_name || '-'}
+                          <TableCell className="font-mono text-xs max-w-[140px]">
+                            <ModelName model={s.model_name} />
                           </TableCell>
                           <TableCell className="text-xs font-mono text-muted-foreground tabular-nums">
                             #{s.channel_id}
