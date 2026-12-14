@@ -109,29 +109,81 @@ func TestShouldAlertDedup(t *testing.T) {
 }
 
 func TestConfigNormalize(t *testing.T) {
-	cfg := RedemptionMonitorConfig{ScanIntervalSeconds: 1, Webhook: RedemptionWebhookConfig{Type: "unknown", URL: "  https://x  "}}
+	cfg := RedemptionMonitorConfig{ScanIntervalSeconds: 1, Webhooks: []RedemptionWebhookConfig{
+		{Type: "unknown", URL: "  https://x  ", ChatID: "123", HasSecret: true},
+		{ID: "dup", Type: "telegram", ChatID: " -100 "},
+		{ID: "dup", Type: "WECOM"},
+	}}
 	cfg.normalize()
 	if cfg.ScanIntervalSeconds != 15 || cfg.CooldownMinutes != 30 || cfg.UserBurst.MaxCount != 5 || cfg.UserQuota.MaxQuotaUSD != 100 {
 		t.Fatalf("unexpected normalized config: %+v", cfg)
 	}
-	if cfg.Webhook.Type != "generic" || cfg.Webhook.URL != "https://x" {
-		t.Fatalf("unexpected webhook normalize: %+v", cfg.Webhook)
+	w := cfg.Webhooks
+	if len(w) != 3 || w[0].Type != "generic" || w[0].URL != "https://x" || w[0].ChatID != "" || w[0].HasSecret || w[0].ID == "" || w[0].Name != "通用 JSON" {
+		t.Fatalf("unexpected channel normalize: %+v", w[0])
+	}
+	if w[1].ChatID != "-100" || w[1].ID != "dup" || w[2].ID == "dup" || w[2].Type != "wecom" {
+		t.Fatalf("unexpected channel ids/types: %+v", w)
 	}
 }
 
-func TestConfigUpdateKeepsSecretWhenOmitted(t *testing.T) {
-	var req RedemptionMonitorConfigUpdate
-	if err := json.Unmarshal([]byte(`{"enabled":true,"webhook":{"enabled":true,"type":"dingtalk","url":"https://oapi.dingtalk.com/robot/send?access_token=x"}}`), &req); err != nil {
+func TestLegacyWebhookMigration(t *testing.T) {
+	var cfg RedemptionMonitorConfig
+	raw := `{"enabled":true,"webhook":{"enabled":true,"type":"dingtalk","url":"https://oapi.dingtalk.com/robot/send?access_token=x","secret":"SEC1"}}`
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if req.Webhook.Secret != nil || req.Webhook.Type != "dingtalk" || !req.Enabled {
+	cfg.normalize()
+	if cfg.LegacyWebhook != nil || len(cfg.Webhooks) != 1 {
+		t.Fatalf("legacy webhook not migrated: %+v", cfg)
+	}
+	if w := cfg.Webhooks[0]; w.Type != "dingtalk" || w.Secret != "SEC1" || !w.Enabled || w.ID == "" {
+		t.Fatalf("bad migrated channel: %+v", w)
+	}
+	out, _ := json.Marshal(cfg)
+	if strings.Contains(string(out), `"webhook":`) {
+		t.Fatalf("legacy field should not be persisted: %s", out)
+	}
+}
+
+func TestConfigUpdateResolvesSecrets(t *testing.T) {
+	var req RedemptionMonitorConfigUpdate
+	raw := `{"enabled":true,"webhooks":[{"id":"a","type":"telegram","chat_id":"1"},{"id":"b","type":"generic","url":"https://x","secret":""},{"type":"feishu","url":"https://y","secret":"new"}]}`
+	if err := json.Unmarshal([]byte(raw), &req); err != nil {
+		t.Fatal(err)
+	}
+	if !req.Enabled || len(req.Webhooks) != 3 || req.Webhooks[0].Secret != nil {
 		t.Fatalf("unexpected decode: %+v", req)
 	}
-	if err := json.Unmarshal([]byte(`{"webhook":{"secret":""}}`), &req); err != nil {
-		t.Fatal(err)
+	saved := []RedemptionWebhookConfig{{ID: "a", Secret: "TOKEN_A"}, {ID: "b", Secret: "OLD_B"}}
+	if got := req.Webhooks[0].resolve(saved).Secret; got != "TOKEN_A" {
+		t.Fatalf("omitted secret should keep saved value, got %q", got)
 	}
-	if req.Webhook.Secret == nil || *req.Webhook.Secret != "" {
-		t.Fatal("explicit empty secret should be decoded as clear request")
+	if got := req.Webhooks[1].resolve(saved).Secret; got != "" {
+		t.Fatalf("explicit empty secret should clear, got %q", got)
+	}
+	if got := req.Webhooks[2].resolve(saved).Secret; got != "new" {
+		t.Fatalf("new secret should be used, got %q", got)
+	}
+}
+
+func TestValidateWebhookChannel(t *testing.T) {
+	cases := []struct {
+		w  RedemptionWebhookConfig
+		ok bool
+	}{
+		{RedemptionWebhookConfig{Type: "generic", URL: "https://x"}, true},
+		{RedemptionWebhookConfig{Type: "generic"}, false},
+		{RedemptionWebhookConfig{Type: "wecom", URL: "ftp://x"}, false},
+		{RedemptionWebhookConfig{Type: "telegram", Secret: "t", ChatID: "1"}, true},
+		{RedemptionWebhookConfig{Type: "telegram", Secret: "t"}, false},
+		{RedemptionWebhookConfig{Type: "telegram", ChatID: "1"}, false},
+		{RedemptionWebhookConfig{Type: "telegram", Secret: "t", ChatID: "1", URL: "not a url"}, false},
+	}
+	for i, c := range cases {
+		if err := validateWebhookChannel(c.w); (err == nil) != c.ok {
+			t.Fatalf("case %d: want ok=%v, got err=%v", i, c.ok, err)
+		}
 	}
 }
 
@@ -215,5 +267,65 @@ func TestCheckBotResponse(t *testing.T) {
 	}
 	if err := checkBotResponse("generic", []byte(`{"code":500}`)); err != nil {
 		t.Fatal("generic should not inspect body")
+	}
+}
+
+func TestBuildWebhookTelegram(t *testing.T) {
+	a := testAlert()
+	a.Title = "用户 <script> & co"
+	cfg := RedemptionWebhookConfig{Type: "telegram", Secret: "123:ABC", ChatID: "-1001"}
+	target, body, _, err := buildWebhookRequest(cfg, a, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target != "https://api.telegram.org/bot123:ABC/sendMessage" {
+		t.Fatalf("bad target %s", target)
+	}
+	var p map[string]interface{}
+	_ = json.Unmarshal(body, &p)
+	text, _ := p["text"].(string)
+	if p["chat_id"] != "-1001" || p["parse_mode"] != "HTML" || !strings.Contains(text, "&lt;script&gt; &amp; co") || !strings.Contains(text, "<code>ABCD******MNOP</code>") {
+		t.Fatalf("bad telegram payload %s", body)
+	}
+
+	cfg.URL = "https://tg.example.com/"
+	target, _, _, _ = buildWebhookRequest(cfg, a, time.Now())
+	if target != "https://tg.example.com/bot123:ABC/sendMessage" {
+		t.Fatalf("custom api base not applied: %s", target)
+	}
+}
+
+func TestTelegramErrorsRedactToken(t *testing.T) {
+	if err := checkBotResponse("telegram", []byte(`{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`)); err == nil || !strings.Contains(err.Error(), "chat not found") {
+		t.Fatalf("expected telegram error, got %v", err)
+	}
+	if err := checkBotResponse("telegram", []byte(`{"ok":true,"result":{}}`)); err != nil {
+		t.Fatal(err)
+	}
+	// 连接失败时 Go 的错误里会带完整 URL，Token 必须被打码
+	cfg := RedemptionWebhookConfig{Type: "telegram", Secret: "999:SECRET", ChatID: "1", URL: "http://127.0.0.1:1"}
+	err := SendRedemptionWebhook(cfg, testAlert())
+	if err == nil || strings.Contains(err.Error(), "999:SECRET") || !strings.Contains(err.Error(), "***") {
+		t.Fatalf("token not redacted: %v", err)
+	}
+}
+
+func TestApplyDeliveryResults(t *testing.T) {
+	a := &RedemptionAlert{}
+	applyDeliveryResults(a, []WebhookDeliveryResult{{Name: "a", Status: "sent"}, {Name: "b", Status: "failed", Error: "x"}})
+	if a.WebhookStatus != "partial" || a.WebhookError != "b: x" || len(a.WebhookResults) != 2 {
+		t.Fatalf("unexpected partial: %+v", a)
+	}
+	applyDeliveryResults(a, []WebhookDeliveryResult{{Name: "a", Status: "sent"}})
+	if a.WebhookStatus != "sent" || a.WebhookError != "" {
+		t.Fatalf("unexpected sent: %+v", a)
+	}
+	applyDeliveryResults(a, []WebhookDeliveryResult{{Name: "a", Status: "failed", Error: "e"}})
+	if a.WebhookStatus != "failed" {
+		t.Fatalf("unexpected failed: %+v", a)
+	}
+	dispatchAlertToChannels(nil, a)
+	if a.WebhookStatus != "disabled" {
+		t.Fatalf("no channels should be disabled, got %s", a.WebhookStatus)
 	}
 }

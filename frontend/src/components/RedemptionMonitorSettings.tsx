@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Loader2, Send, Save, Settings2 } from 'lucide-react'
+import { Loader2, Save, Settings2 } from 'lucide-react'
 import {
   Dialog,
   DialogContent,
@@ -10,8 +10,15 @@ import {
 } from './ui/dialog'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
-import { Select } from './ui/select'
 import { useToast } from './Toast'
+import {
+  RedemptionWebhookChannels,
+  channelPayload,
+  toChannelDrafts,
+  validateChannel,
+  type ChannelDraft,
+  type WebhookChannel,
+} from './RedemptionWebhookChannels'
 import { cn } from '../lib/utils'
 
 export interface RuleConfig {
@@ -21,11 +28,6 @@ export interface RuleConfig {
   max_quota_usd: number
 }
 
-export interface WebhookConfig {
-  enabled: boolean
-  type: string
-  url: string
-}
 
 export interface MonitorConfig {
   enabled: boolean
@@ -36,16 +38,8 @@ export interface MonitorConfig {
   user_quota: RuleConfig
   global_burst: RuleConfig
   batch_burst: RuleConfig
-  webhook: WebhookConfig
+  webhooks: WebhookChannel[]
 }
-
-const WEBHOOK_TYPES: { value: string; label: string; hint: string }[] = [
-  { value: 'generic', label: '通用 JSON', hint: 'POST JSON；填写密钥后附带 X-Webhook-Signature（HMAC-SHA256）' },
-  { value: 'wecom', label: '企业微信机器人', hint: '群机器人 webhook 地址，markdown 消息' },
-  { value: 'dingtalk', label: '钉钉机器人', hint: '安全设置选「加签」时填写 SEC 开头的密钥' },
-  { value: 'feishu', label: '飞书机器人', hint: '安全设置开启「签名校验」时填写密钥' },
-  { value: 'discord', label: 'Discord', hint: '频道 Integrations → Webhooks 的地址' },
-]
 
 function Toggle({
   checked,
@@ -160,7 +154,6 @@ interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
   config: MonitorConfig | null
-  hasSecret: boolean
   apiUrl: string
   getAuthHeaders: () => HeadersInit
   onSaved: () => void
@@ -170,7 +163,6 @@ export function RedemptionMonitorSettings({
   open,
   onOpenChange,
   config,
-  hasSecret,
   apiUrl,
   getAuthHeaders,
   onSaved,
@@ -178,20 +170,14 @@ export function RedemptionMonitorSettings({
   const { showToast } = useToast()
   const [draft, setDraft] = useState<MonitorConfig | null>(config)
   const [whitelistText, setWhitelistText] = useState('')
-  // undefined = 保持已保存的密钥不变
-  const [secret, setSecret] = useState<string | undefined>(undefined)
-  const [clearSecret, setClearSecret] = useState(false)
-  // 发送给后端的 secret：undefined 表示保持不变，'' 表示清除
-  const secretPayload = clearSecret ? '' : secret
+  const [channels, setChannels] = useState<ChannelDraft[]>([])
   const [saving, setSaving] = useState(false)
-  const [testing, setTesting] = useState(false)
 
   useEffect(() => {
     if (open && config) {
       setDraft(structuredClone(config))
       setWhitelistText((config.whitelist_user_ids || []).join(', '))
-      setSecret(undefined)
-      setClearSecret(false)
+      setChannels(toChannelDrafts(config.webhooks))
     }
   }, [open, config])
 
@@ -211,15 +197,20 @@ export function RedemptionMonitorSettings({
     )
 
   const handleSave = async () => {
+    for (const c of channels) {
+      if (!c.enabled) continue
+      const err = validateChannel(c)
+      if (err) {
+        showToast('error', err)
+        return
+      }
+    }
     setSaving(true)
     try {
       const body = {
         ...draft,
         whitelist_user_ids: parseWhitelist(),
-        webhook: {
-          ...draft.webhook,
-          ...(secretPayload !== undefined ? { secret: secretPayload } : {}),
-        },
+        webhooks: channels.map(channelPayload),
       }
       const res = await fetch(`${apiUrl}/api/redemption-monitor/config`, {
         method: 'POST',
@@ -240,33 +231,6 @@ export function RedemptionMonitorSettings({
     }
   }
 
-  const handleTest = async () => {
-    if (!draft.webhook.url.trim()) {
-      showToast('error', '请先填写 webhook 地址')
-      return
-    }
-    setTesting(true)
-    try {
-      const res = await fetch(`${apiUrl}/api/redemption-monitor/webhook/test`, {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({
-          type: draft.webhook.type,
-          url: draft.webhook.url,
-          ...(secretPayload !== undefined ? { secret: secretPayload } : {}),
-        }),
-      }).then((r) => r.json())
-      if (res.success) showToast('success', res.message || '测试消息已发送')
-      else showToast('error', res.message || res.error?.message || '推送失败')
-    } catch {
-      showToast('error', '推送失败')
-    } finally {
-      setTesting(false)
-    }
-  }
-
-  const typeHint = WEBHOOK_TYPES.find((t) => t.value === draft.webhook.type)?.hint
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl">
@@ -278,7 +242,7 @@ export function RedemptionMonitorSettings({
             兑换监控规则
           </DialogTitle>
           <DialogDescription>
-            后台按扫描间隔检测 NewAPI 兑换记录，命中规则即记录告警并推送 webhook。只读 redemptions
+            后台按扫描间隔检测 NewAPI 兑换记录，命中规则即记录告警并推送到配置的渠道。只读 redemptions
             表，不修改任何数据。
           </DialogDescription>
         </DialogHeader>
@@ -358,70 +322,13 @@ export function RedemptionMonitorSettings({
             />
           </div>
 
-          {/* Webhook */}
-          <div className="rounded-lg border border-border p-3 space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <div className="text-sm font-medium">Webhook 推送</div>
-                <div className="text-xs text-muted-foreground mt-0.5">命中规则时推送告警消息</div>
-              </div>
-              <Toggle
-                checked={draft.webhook.enabled}
-                onChange={(v) => set('webhook', { ...draft.webhook, enabled: v })}
-                label="Webhook 推送"
-              />
-            </div>
-            <div className="grid gap-2.5 sm:grid-cols-[160px_1fr]">
-              <Select
-                value={draft.webhook.type}
-                onChange={(e) => set('webhook', { ...draft.webhook, type: e.target.value })}
-                className="h-8 text-xs"
-              >
-                {WEBHOOK_TYPES.map((t) => (
-                  <option key={t.value} value={t.value}>
-                    {t.label}
-                  </option>
-                ))}
-              </Select>
-              <Input
-                value={draft.webhook.url}
-                onChange={(e) => set('webhook', { ...draft.webhook, url: e.target.value })}
-                placeholder="https://..."
-                className="h-8 text-xs font-mono"
-              />
-            </div>
-            <Input
-              type="password"
-              autoComplete="new-password"
-              value={secret ?? ''}
-              onChange={(e) => {
-                setClearSecret(false)
-                setSecret(e.target.value === '' ? undefined : e.target.value)
-              }}
-              placeholder={
-                clearSecret
-                  ? '保存后将清除签名密钥'
-                  : hasSecret
-                    ? '已设置签名密钥（留空保持不变）'
-                    : '签名密钥（可选）'
-              }
-              className="h-8 text-xs font-mono"
-            />
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-[11px] text-muted-foreground">{typeHint}</p>
-              <div className="flex items-center gap-2 shrink-0">
-                {hasSecret && secret === undefined && !clearSecret && (
-                  <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => setClearSecret(true)}>
-                    清除密钥
-                  </Button>
-                )}
-                <Button variant="outline" size="sm" className="h-7 text-xs gap-1.5" onClick={handleTest} disabled={testing}>
-                  {testing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
-                  发送测试
-                </Button>
-              </div>
-            </div>
-          </div>
+          {/* 推送渠道 */}
+          <RedemptionWebhookChannels
+            channels={channels}
+            onChange={setChannels}
+            apiUrl={apiUrl}
+            getAuthHeaders={getAuthHeaders}
+          />
         </div>
 
         <DialogFooter className="gap-2">

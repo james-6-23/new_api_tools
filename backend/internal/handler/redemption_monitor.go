@@ -86,16 +86,12 @@ func RunRedemptionMonitorScan(c *gin.Context) {
 
 // POST /api/redemption-monitor/webhook/test
 func TestRedemptionMonitorWebhook(c *gin.Context) {
-	var req struct {
-		Type   string  `json:"type"`
-		URL    string  `json:"url"`
-		Secret *string `json:"secret"`
-	}
+	var req service.WebhookChannelInput
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, models.ErrorResp("INVALID_PARAMS", "Invalid request body", err.Error()))
 		return
 	}
-	err := service.TestRedemptionWebhook(service.RedemptionWebhookConfig{Type: req.Type, URL: req.URL}, req.Secret)
+	err := service.TestRedemptionWebhook(req)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "推送失败: " + err.Error()})
 		return

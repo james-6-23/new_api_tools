@@ -60,25 +60,37 @@ type RedemptionRuleConfig struct {
 	MaxQuotaUSD   float64 `json:"max_quota_usd"` // 仅 user_quota 使用：窗口内兑换额度阈值（美元）
 }
 
-// RedemptionWebhookConfig webhook 推送配置
+// RedemptionWebhookConfig 单个推送渠道配置
+//
+// 各类型字段含义：
+//   - generic/wecom/dingtalk/feishu/discord：URL 为 webhook 地址，Secret 为可选签名密钥
+//   - telegram：Secret 为 Bot Token（必填），ChatID 为目标会话（必填），
+//     URL 为可选的 API 地址（默认 https://api.telegram.org，可填反向代理）
 type RedemptionWebhookConfig struct {
-	Enabled bool   `json:"enabled"`
-	Type    string `json:"type"` // generic | wecom | dingtalk | feishu | discord
-	URL     string `json:"url"`
-	Secret  string `json:"secret,omitempty"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Enabled   bool   `json:"enabled"`
+	Type      string `json:"type"`
+	URL       string `json:"url"`
+	Secret    string `json:"secret,omitempty"`
+	ChatID    string `json:"chat_id,omitempty"`
+	HasSecret bool   `json:"has_secret,omitempty"` // 仅返回前端时填充，不落库
 }
 
 // RedemptionMonitorConfig 监控总配置
 type RedemptionMonitorConfig struct {
-	Enabled             bool                    `json:"enabled"`
-	ScanIntervalSeconds int                     `json:"scan_interval_seconds"`
-	CooldownMinutes     int                     `json:"cooldown_minutes"`
-	WhitelistUserIDs    []int64                 `json:"whitelist_user_ids"`
-	UserBurst           RedemptionRuleConfig    `json:"user_burst"`
-	UserQuota           RedemptionRuleConfig    `json:"user_quota"`
-	GlobalBurst         RedemptionRuleConfig    `json:"global_burst"`
-	BatchBurst          RedemptionRuleConfig    `json:"batch_burst"`
-	Webhook             RedemptionWebhookConfig `json:"webhook"`
+	Enabled             bool                      `json:"enabled"`
+	ScanIntervalSeconds int                       `json:"scan_interval_seconds"`
+	CooldownMinutes     int                       `json:"cooldown_minutes"`
+	WhitelistUserIDs    []int64                   `json:"whitelist_user_ids"`
+	UserBurst           RedemptionRuleConfig      `json:"user_burst"`
+	UserQuota           RedemptionRuleConfig      `json:"user_quota"`
+	GlobalBurst         RedemptionRuleConfig      `json:"global_burst"`
+	BatchBurst          RedemptionRuleConfig      `json:"batch_burst"`
+	Webhooks            []RedemptionWebhookConfig `json:"webhooks"`
+
+	// LegacyWebhook 旧版单渠道配置，读取时迁移到 Webhooks，保存时清空
+	LegacyWebhook *RedemptionWebhookConfig `json:"webhook,omitempty"`
 }
 
 // DefaultRedemptionMonitorConfig 默认配置（默认关闭，开启后按此阈值检测）
@@ -92,7 +104,7 @@ func DefaultRedemptionMonitorConfig() RedemptionMonitorConfig {
 		UserQuota:           RedemptionRuleConfig{Enabled: false, WindowMinutes: 60, MaxQuotaUSD: 100},
 		GlobalBurst:         RedemptionRuleConfig{Enabled: true, WindowMinutes: 10, MaxCount: 50},
 		BatchBurst:          RedemptionRuleConfig{Enabled: true, WindowMinutes: 10, MaxCount: 20},
-		Webhook:             RedemptionWebhookConfig{Enabled: false, Type: "generic"},
+		Webhooks:            []RedemptionWebhookConfig{},
 	}
 }
 
@@ -135,12 +147,25 @@ func (c *RedemptionMonitorConfig) normalize() {
 	normRule(&c.GlobalBurst, def.GlobalBurst)
 	normRule(&c.BatchBurst, def.BatchBurst)
 
-	c.Webhook.Type = strings.ToLower(strings.TrimSpace(c.Webhook.Type))
-	if _, ok := webhookTypes[c.Webhook.Type]; !ok {
-		c.Webhook.Type = "generic"
+	// 迁移旧版单渠道配置
+	if c.LegacyWebhook != nil {
+		if len(c.Webhooks) == 0 && (c.LegacyWebhook.URL != "" || c.LegacyWebhook.Enabled) {
+			c.Webhooks = []RedemptionWebhookConfig{*c.LegacyWebhook}
+		}
+		c.LegacyWebhook = nil
 	}
-	c.Webhook.URL = strings.TrimSpace(c.Webhook.URL)
-	c.Webhook.Secret = strings.TrimSpace(c.Webhook.Secret)
+	c.Webhooks = normalizeWebhookChannels(c.Webhooks)
+}
+
+// enabledWebhooks 返回已启用的推送渠道
+func (c *RedemptionMonitorConfig) enabledWebhooks() []RedemptionWebhookConfig {
+	out := make([]RedemptionWebhookConfig, 0, len(c.Webhooks))
+	for _, w := range c.Webhooks {
+		if w.Enabled {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 func (c *RedemptionMonitorConfig) maxWindowMinutes() int {
@@ -166,27 +191,28 @@ type RedemptionAlertSample struct {
 
 // RedemptionAlert 一条告警记录
 type RedemptionAlert struct {
-	ID            string                  `json:"id"`
-	Rule          string                  `json:"rule"`
-	RuleLabel     string                  `json:"rule_label"`
-	Level         string                  `json:"level"` // warning | critical
-	Title         string                  `json:"title"`
-	Message       string                  `json:"message"`
-	Subject       string                  `json:"subject"`
-	UserID        int64                   `json:"user_id,omitempty"`
-	Username      string                  `json:"username,omitempty"`
-	BatchName     string                  `json:"batch_name,omitempty"`
-	Count         int                     `json:"count"`
-	QuotaUSD      float64                 `json:"quota_usd"`
-	DistinctUsers int                     `json:"distinct_users"`
-	Threshold     string                  `json:"threshold"`
-	WindowMinutes int                     `json:"window_minutes"`
-	FirstTime     int64                   `json:"first_time"`
-	LastTime      int64                   `json:"last_time"`
-	CreatedAt     int64                   `json:"created_at"`
-	WebhookStatus string                  `json:"webhook_status"` // sent | failed | disabled
-	WebhookError  string                  `json:"webhook_error,omitempty"`
-	Samples       []RedemptionAlertSample `json:"samples"`
+	ID             string                  `json:"id"`
+	Rule           string                  `json:"rule"`
+	RuleLabel      string                  `json:"rule_label"`
+	Level          string                  `json:"level"` // warning | critical
+	Title          string                  `json:"title"`
+	Message        string                  `json:"message"`
+	Subject        string                  `json:"subject"`
+	UserID         int64                   `json:"user_id,omitempty"`
+	Username       string                  `json:"username,omitempty"`
+	BatchName      string                  `json:"batch_name,omitempty"`
+	Count          int                     `json:"count"`
+	QuotaUSD       float64                 `json:"quota_usd"`
+	DistinctUsers  int                     `json:"distinct_users"`
+	Threshold      string                  `json:"threshold"`
+	WindowMinutes  int                     `json:"window_minutes"`
+	FirstTime      int64                   `json:"first_time"`
+	LastTime       int64                   `json:"last_time"`
+	CreatedAt      int64                   `json:"created_at"`
+	WebhookStatus  string                  `json:"webhook_status"` // sent | partial | failed | disabled
+	WebhookError   string                  `json:"webhook_error,omitempty"`
+	WebhookResults []WebhookDeliveryResult `json:"webhook_results,omitempty"`
+	Samples        []RedemptionAlertSample `json:"samples"`
 }
 
 // RedemptionMonitorStatus 后台扫描状态
@@ -236,53 +262,84 @@ func LoadRedemptionMonitorConfig() RedemptionMonitorConfig {
 	return cfg
 }
 
-// PublicConfig 返回给前端的配置（secret 脱敏）
+// PublicConfig 返回给前端的配置（secret / Bot Token 脱敏）
 func (s *RedemptionMonitorService) PublicConfig() map[string]interface{} {
 	cfg := LoadRedemptionMonitorConfig()
-	hasSecret := cfg.Webhook.Secret != ""
-	cfg.Webhook.Secret = ""
+	channels := make([]RedemptionWebhookConfig, len(cfg.Webhooks))
+	for i, w := range cfg.Webhooks {
+		w.HasSecret = w.Secret != ""
+		w.Secret = ""
+		channels[i] = w
+	}
+	cfg.Webhooks = channels
 	return map[string]interface{}{
-		"config":     cfg,
-		"has_secret": hasSecret,
-		"defaults":   DefaultRedemptionMonitorConfig(),
-		"status":     s.GetStatus(),
+		"config":        cfg,
+		"defaults":      DefaultRedemptionMonitorConfig(),
+		"webhook_types": webhookTypeList(),
+		"status":        s.GetStatus(),
 	}
 }
 
-// RedemptionMonitorConfigUpdate 保存请求：secret 为 nil 表示保持不变
+// WebhookChannelInput 渠道保存/测试请求：Secret 为 nil 表示沿用同 ID 渠道已保存的密钥
+type WebhookChannelInput struct {
+	ID      string  `json:"id"`
+	Name    string  `json:"name"`
+	Enabled bool    `json:"enabled"`
+	Type    string  `json:"type"`
+	URL     string  `json:"url"`
+	ChatID  string  `json:"chat_id"`
+	Secret  *string `json:"secret"`
+}
+
+// resolve 合并已保存的密钥
+func (in WebhookChannelInput) resolve(saved []RedemptionWebhookConfig) RedemptionWebhookConfig {
+	w := RedemptionWebhookConfig{
+		ID: in.ID, Name: in.Name, Enabled: in.Enabled, Type: in.Type, URL: in.URL, ChatID: in.ChatID,
+	}
+	if in.Secret != nil {
+		w.Secret = *in.Secret
+	} else if in.ID != "" {
+		for _, s := range saved {
+			if s.ID == in.ID {
+				w.Secret = s.Secret
+				break
+			}
+		}
+	}
+	return w
+}
+
+// RedemptionMonitorConfigUpdate 保存请求
 type RedemptionMonitorConfigUpdate struct {
 	RedemptionMonitorConfig
-	Webhook struct {
-		Enabled bool    `json:"enabled"`
-		Type    string  `json:"type"`
-		URL     string  `json:"url"`
-		Secret  *string `json:"secret"`
-	} `json:"webhook"`
+	Webhooks []WebhookChannelInput `json:"webhooks"`
 }
 
 // SaveConfig 保存配置
 func (s *RedemptionMonitorService) SaveConfig(req RedemptionMonitorConfigUpdate) (RedemptionMonitorConfig, error) {
 	old := LoadRedemptionMonitorConfig()
 	cfg := req.RedemptionMonitorConfig
-	cfg.Webhook = RedemptionWebhookConfig{
-		Enabled: req.Webhook.Enabled,
-		Type:    req.Webhook.Type,
-		URL:     req.Webhook.URL,
-		Secret:  old.Webhook.Secret,
+	cfg.LegacyWebhook = nil
+	if len(req.Webhooks) > maxWebhookChannels {
+		return cfg, fmt.Errorf("推送渠道最多 %d 个", maxWebhookChannels)
 	}
-	if req.Webhook.Secret != nil {
-		cfg.Webhook.Secret = *req.Webhook.Secret
+	cfg.Webhooks = make([]RedemptionWebhookConfig, 0, len(req.Webhooks))
+	for _, in := range req.Webhooks {
+		cfg.Webhooks = append(cfg.Webhooks, in.resolve(old.Webhooks))
 	}
 	cfg.normalize()
-	if cfg.Webhook.Enabled {
-		if err := validateWebhookURL(cfg.Webhook.URL); err != nil {
-			return cfg, err
+	for _, w := range cfg.Webhooks {
+		if !w.Enabled {
+			continue
+		}
+		if err := validateWebhookChannel(w); err != nil {
+			return cfg, fmt.Errorf("渠道「%s」: %w", w.Name, err)
 		}
 	}
 	if err := cache.Get().Set(redemptionMonitorConfigKey, cfg, 0); err != nil {
 		return cfg, fmt.Errorf("保存配置失败: %w", err)
 	}
-	logger.L.Business(fmt.Sprintf("兑换监控配置已更新 | enabled=%v | webhook=%v(%s)", cfg.Enabled, cfg.Webhook.Enabled, cfg.Webhook.Type))
+	logger.L.Business(fmt.Sprintf("兑换监控配置已更新 | enabled=%v | webhooks=%d(启用 %d)", cfg.Enabled, len(cfg.Webhooks), len(cfg.enabledWebhooks())))
 	return cfg, nil
 }
 
@@ -660,17 +717,7 @@ func (s *RedemptionMonitorService) RunScan(force bool) (*ScanResult, error) {
 	alerts := make([]RedemptionAlert, 0, len(fresh))
 	for _, c := range fresh {
 		alert := buildRedemptionAlert(c, names, now)
-		if cfg.Webhook.Enabled && cfg.Webhook.URL != "" {
-			if err := SendRedemptionWebhook(cfg.Webhook, &alert); err != nil {
-				alert.WebhookStatus = "failed"
-				alert.WebhookError = err.Error()
-				logger.L.Warn(fmt.Sprintf("[兑换监控] webhook 推送失败: %v", err))
-			} else {
-				alert.WebhookStatus = "sent"
-			}
-		} else {
-			alert.WebhookStatus = "disabled"
-		}
+		dispatchAlertToChannels(cfg.enabledWebhooks(), &alert)
 		logger.L.SecurityAlert(fmt.Sprintf("[兑换监控] %s | %s", alert.Title, alert.Message))
 		alerts = append(alerts, alert)
 	}
@@ -1075,7 +1122,8 @@ func (s *RedemptionMonitorService) GetOverview(minutes int) (map[string]interfac
 		"user_rule_window": cfg.UserBurst.WindowMinutes,
 		"user_rule_max":    cfg.UserBurst.MaxCount,
 		"monitor_enabled":  cfg.Enabled,
-		"webhook_enabled":  cfg.Webhook.Enabled && cfg.Webhook.URL != "",
+		"webhook_enabled":  len(cfg.enabledWebhooks()) > 0,
+		"webhook_channels": len(cfg.enabledWebhooks()),
 		"status":           s.GetStatus(),
 		"generated_at":     now,
 	}, nil

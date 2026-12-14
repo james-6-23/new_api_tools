@@ -104,6 +104,14 @@ interface AlertSample {
   username: string
 }
 
+interface WebhookResult {
+  channel_id: string
+  name: string
+  type: string
+  status: 'sent' | 'failed'
+  error?: string
+}
+
 interface MonitorAlert {
   id: string
   rule: string
@@ -122,8 +130,9 @@ interface MonitorAlert {
   first_time: number
   last_time: number
   created_at: number
-  webhook_status: 'sent' | 'failed' | 'disabled'
+  webhook_status: 'sent' | 'partial' | 'failed' | 'disabled'
   webhook_error?: string
+  webhook_results?: WebhookResult[]
   samples: AlertSample[]
 }
 
@@ -204,7 +213,6 @@ export function RedemptionMonitor() {
   const [scanning, setScanning] = useState(false)
 
   const [config, setConfig] = useState<MonitorConfig | null>(null)
-  const [hasSecret, setHasSecret] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
   const [alerts, setAlerts] = useState<MonitorAlert[]>([])
@@ -237,7 +245,6 @@ export function RedemptionMonitor() {
       }).then((r) => r.json())
       if (res.success) {
         setConfig(res.data.config)
-        setHasSecret(Boolean(res.data.has_secret))
       }
     } catch {
       /* 配置加载失败不阻塞页面 */
@@ -433,7 +440,8 @@ export function RedemptionMonitor() {
 
   const status = overview?.status
   const monitorEnabled = config?.enabled ?? overview?.monitor_enabled ?? false
-  const webhookOn = Boolean(config?.webhook?.enabled && config?.webhook?.url)
+  const enabledChannels = (config?.webhooks ?? []).filter((w) => w.enabled)
+  const webhookOn = enabledChannels.length > 0
   const alertPages = Math.max(1, Math.ceil(alertsTotal / ALERT_PAGE_SIZE))
 
   return (
@@ -450,8 +458,11 @@ export function RedemptionMonitor() {
             />
             {monitorEnabled ? `后台监控中 · 每 ${config?.scan_interval_seconds ?? 60} 秒` : '后台监控未开启'}
           </Badge>
-          <Badge variant={webhookOn ? 'default' : 'outline'}>
-            {webhookOn ? 'Webhook 已启用' : 'Webhook 未配置'}
+          <Badge
+            variant={webhookOn ? 'default' : 'outline'}
+            title={webhookOn ? enabledChannels.map((w) => w.name).join('、') : undefined}
+          >
+            {webhookOn ? `推送渠道 ${enabledChannels.length} 个` : '未配置推送渠道'}
           </Badge>
           <span className="text-muted-foreground">
             上次检测：{formatRelative(status?.last_scan_at ?? 0)}
@@ -731,7 +742,7 @@ export function RedemptionMonitor() {
                 title="暂无异常告警"
                 description={
                   monitorEnabled
-                    ? '后台监控运行中，命中规则后将在此记录并推送 webhook'
+                    ? '后台监控运行中，命中规则后将在此记录并推送到已启用的渠道'
                     : '开启后台监控后自动检测，也可以点击「立即检测」手动执行一次'
                 }
                 className="border-none bg-transparent py-6"
@@ -780,6 +791,10 @@ export function RedemptionMonitor() {
                         <TableCell>
                           {a.webhook_status === 'sent' ? (
                             <Badge variant="success">已推送</Badge>
+                          ) : a.webhook_status === 'partial' ? (
+                            <Badge variant="warning" title={a.webhook_error}>
+                              部分失败
+                            </Badge>
                           ) : a.webhook_status === 'failed' ? (
                             <Badge variant="destructive" title={a.webhook_error}>
                               失败
@@ -813,10 +828,27 @@ export function RedemptionMonitor() {
                                   </span>
                                 ) : null}
                               </div>
-                              {a.webhook_status === 'failed' && a.webhook_error && (
-                                <div className="text-xs text-rose-600 dark:text-rose-400 break-all">
-                                  推送失败原因：{a.webhook_error}
+                              {a.webhook_results && a.webhook_results.length > 0 ? (
+                                <div className="flex flex-col gap-1 text-xs">
+                                  {a.webhook_results.map((r) => (
+                                    <div key={r.channel_id || r.name} className="flex items-start gap-2">
+                                      <Badge variant={r.status === 'sent' ? 'success' : 'destructive'} className="shrink-0">
+                                        {r.status === 'sent' ? '已推送' : '失败'}
+                                      </Badge>
+                                      <span className="text-foreground shrink-0">{r.name}</span>
+                                      {r.error && (
+                                        <span className="text-rose-600 dark:text-rose-400 break-all">{r.error}</span>
+                                      )}
+                                    </div>
+                                  ))}
                                 </div>
+                              ) : (
+                                a.webhook_status === 'failed' &&
+                                a.webhook_error && (
+                                  <div className="text-xs text-rose-600 dark:text-rose-400 break-all">
+                                    推送失败原因：{a.webhook_error}
+                                  </div>
+                                )
                               )}
                               {a.samples?.length > 0 && (
                                 <div className="rounded-md border border-border bg-card overflow-hidden">
@@ -947,7 +979,6 @@ export function RedemptionMonitor() {
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
         config={config}
-        hasSecret={hasSecret}
         apiUrl={apiUrl}
         getAuthHeaders={getAuthHeaders}
         onSaved={() => {
