@@ -383,7 +383,7 @@ export function Layout({ children, activeTab, onTabChange, onLogout }: LayoutPro
                 <div className="flex items-center gap-2 text-sm min-w-0">
                   {currentGroup && (
                     <>
-                      <span className="hidden sm:inline-flex items-center gap-1.5 rounded-md bg-muted/70 border border-border/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                      <span className="hidden lg:inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md bg-muted/70 border border-border/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
                         <span
                           className={cn(
                             'h-1.5 w-1.5 rounded-full',
@@ -392,10 +392,10 @@ export function Layout({ children, activeTab, onTabChange, onLogout }: LayoutPro
                         />
                         {currentGroup.label}
                       </span>
-                      <ChevronRight className="hidden sm:inline h-3.5 w-3.5 text-muted-foreground/50 shrink-0" />
+                      <ChevronRight className="hidden lg:inline h-3.5 w-3.5 text-muted-foreground/50 shrink-0" />
                     </>
                   )}
-                  <span className="font-semibold text-foreground truncate">
+                  <span className="font-semibold text-foreground whitespace-nowrap truncate min-w-[4.5rem]">
                     {currentNav?.label || '仪表盘'}
                   </span>
                 </div>
@@ -406,7 +406,7 @@ export function Layout({ children, activeTab, onTabChange, onLogout }: LayoutPro
                 <button
                   type="button"
                   onClick={() => setCommandOpen(true)}
-                  className="inline-flex items-center justify-between gap-3 h-8 rounded-xl border border-border/85 bg-card/90 px-2.5 sm:px-3 text-xs text-muted-foreground hover:text-foreground hover:border-primary/40 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all w-9 sm:w-56 lg:w-[272px]"
+                  className="inline-flex items-center justify-between gap-3 h-8 rounded-xl border border-border/85 bg-card/90 px-2.5 sm:px-3 text-xs text-muted-foreground hover:text-foreground hover:border-primary/40 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all w-9 sm:w-40 lg:w-56 xl:w-[272px]"
                   title="快捷搜索与跨模块画像速查 (⌘K / Ctrl+K)"
                 >
                   <span className="inline-flex items-center gap-2 truncate">
